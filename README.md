@@ -65,8 +65,8 @@ Bot-protected sites like Carousell block cloud servers, so run it at home with y
 ## Dashboard (see your listings)
 1. Put your Supabase Project URL and ANON key in `docs/config.js` (never the service_role key), commit and push.
 2. On GitHub: Settings > Pages > Deploy from a branch > `main` and folder `/docs` > Save. Your dashboard appears at `https://<username>.github.io/<repo>/` after a minute.
-3. It refreshes every minute while open, warns you if the scanner stops, and lets you search, filter by category, listing type, distance, and deal flags, sort by price or recency, and save listings on this device. Listing details open in an accessible panel; use Copy detail link or Share to reopen a listing from its URL. The panel and active filters are shareable through query parameters.
-4. For a sample preview without Supabase data, add `?demo` to the dashboard URL. Saved listings and the profit tracker are stored in that browser only; use the CSV export to back up profit data.
+3. It refreshes every minute while open, warns you if the scanner stops, and lets you search, filter by category, listing type, distance, and deal flags, sort by price or recency, and save listings on this device. Market snapshots show category averages, medians, and ranges; compare up to four listings side by side, save per-listing target-price alerts, and save named filter presets locally. Filter and sort state remains shareable through query parameters. Use the command palette with Ctrl+K or Cmd+K, or export the visible listings to CSV.
+4. Listing details open in an accessible panel; use Copy detail link or Share to reopen a listing from its URL. For a sample preview without Supabase data, add `?demo` to the dashboard URL. Saved listings, price alerts, filter presets, and the profit tracker stay in that browser only; use CSV exports to back up data.
 
 ## If a scan shows 0 listings
 The log prints a DEBUG line (status, page title, text) and the run saves a screenshot under the run's Artifacts. A captcha or block page means the site is rejecting GitHub's servers. Run `npm run watch` from your own computer instead.

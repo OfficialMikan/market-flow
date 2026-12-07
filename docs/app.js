@@ -12,16 +12,20 @@ const readStored=(key,fallback)=>{try{const v=localStorage.getItem(key);return v
 const writeStored=(key,value)=>{try{localStorage.setItem(key,value);return true}catch(e){return false}};
 const readJson=(key,fallback,valid)=>{try{const v=JSON.parse(readStored(key,"null"));return valid(v)?v:fallback}catch(e){return fallback}};
 const isRecord=v=>v&&typeof v==="object"&&!Array.isArray(v);
+const storedObject=key=>Object.assign(Object.create(null),readJson(key,{},isRecord));
+const cleanAlerts=()=>{const out=Object.create(null);for(const [hash,value] of Object.entries(storedObject("mf-price-alerts"))){const target=num(value);if(/^[A-Za-z0-9_-]{1,128}$/.test(hash)&&target!=null&&target>0)out[hash]=target}return out};
 const EMO={"Phones":"📱","Tablets & Wearables":"⌚","Laptops":"💻","Desktops & Parts":"🖥️","Monitors":"🖵","Peripherals":"⌨️","Audio":"🎧","Gaming":"🎮","Cameras & Drones":"📷","Networking & Storage":"💾","Smart Home & Power":"🔌","Printers & 3D":"🖨️","Other":"📦"};
 const BASIS={buyer:"a buyer is asking",sold:"recent sold prices",asking:"current asking prices",ai:"an AI estimate"},CONF={A:["Buyer found","up"],B:["Sold comps","up"],C:["Market comps",""],D:["Estimate","warn"]};
 const IC={flips:'<path d="M4 8h13l-3-3M20 16H7l3 3"/>',buy:'<path d="M3 12V4h8l9 9-8 8-9-9z"/><path d="M7.5 7.5h.01"/>',sell:'<path d="M12 3v18M16 7.5c0-1.7-1.8-3-4-3s-4 1.3-4 3 1.8 2.6 4 3 4 1.3 4 3-1.8 3-4 3-4-1.3-4-3"/>',profit:'<path d="M4 20V10M10 20V5M16 20v-7M22 20H2"/>',settings:'<path d="M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4"/>',places:'<path d="M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/>'};
 const NAV=[["flips","Flips"],["buy","Buy"],["sell","Sell"],["places","Places"],["profit","Profit"],["settings","Settings"]];
 let ALL=[],GONE=0,VIEW="flips",cat="All",QS="",SORT="score",KIND="sell",F={profit:false,fresh:false,saved:false,drops:false},ST=Object.assign(Object.create(null),readJson("mf-saved",{},isRecord)),
   TR=readJson("mf-trades",[],Array.isArray).filter(t=>t&&typeof t.item==="string"&&String(t.buy??"").trim()!==""&&Number.isFinite(+t.buy)&&+t.buy>=0&&(t.sell==null||String(t.sell).trim()!==""&&Number.isFinite(+t.sell)&&+t.sell>=0)).map(t=>({...t,buy:+t.buy,sell:t.sell==null?null:+t.sell})),
-  PRIV={},PASS=readStored("mf-pass",""),DEMO=new URLSearchParams(location.search).has("demo");
+  PRIV={},PASS=readStored("mf-pass",""),DEMO=new URLSearchParams(location.search).has("demo"),
+  PRICE_ALERTS=cleanAlerts(),PRESETS=storedObject("mf-filter-presets");
 const LV=num(readStored("mf-visit",String(Date.now()-3*36e5)))||Date.now()-3*36e5;
 let ZONES={near:true,nearby:true,unknown:true,far:false},PLACE="",CFG={near_km:15,far_km:50,haggle_pct:5,fee_pct:3},SETT=null,
-  OF=Object.assign(Object.create(null),readJson("mf-offers",{},isRecord)),MAP=null,UNLOCK_MSG="",TRIED=false,LOAD_STATE="loading",LOAD_ERROR="",LOAD_BUSY=false,SEARCH_TIMER=0,TOAST_TIMER=0;
+  OF=storedObject("mf-offers"),MAP=null,UNLOCK_MSG="",TRIED=false,LOAD_STATE="loading",LOAD_ERROR="",LOAD_BUSY=false,SEARCH_TIMER=0,TOAST_TIMER=0,
+  COMPARE=[],ALERT_HASH="",ACTIVE_PRESET="",MARKET_STATS=Object.create(null);
 const storedPass=readStored("mf-pass","")||(()=>{try{return sessionStorage.getItem("mf-pass-s")||""}catch(e){return""}})();
 if(storedPass)PASS=storedPass;
 document.addEventListener("visibilitychange",()=>{if(document.hidden)writeStored("mf-visit",String(Date.now()))});
@@ -41,15 +45,24 @@ function spread(x){
   const sell=x.sell_price,fees=Math.round(sell*.08),tr=x.travel_cost||0,tot=Math.max(sell,x.price+fees+tr),p=v=>Math.max(0,v/tot*100).toFixed(1);
   return `<div class="spread" role="img" aria-label="Of ${peso(sell)}, ${peso(x.price)} is your cost, ${peso(fees+tr)} fees and travel, ${peso(sell-x.price-fees-tr)} profit"><i style="width:${p(x.price)}%"></i><u style="width:${p(fees+tr)}%"></u><b style="width:${p(sell-x.price-fees-tr)}%"></b></div>`}
 function netTag(x){return x.net_profit==null?"":`<span class="net${x.net_profit<=0?" neg":""}" title="Expected profit after fees and travel">${x.net_profit>0?"+":""}${peso(x.net_profit)}</span>`}
+function marketRows(){return sells().filter(x=>ZONES[zoneOf(x)]&&num(x.price)>0)}
+function statsFor(rows){const prices=rows.map(x=>num(x.price)).filter(v=>v!=null&&v>0).sort((a,b)=>a-b);if(!prices.length)return null;const mid=prices.length>>1;return{count:prices.length,avg:prices.reduce((s,v)=>s+v,0)/prices.length,median:prices.length%2?prices[mid]:(prices[mid-1]+prices[mid])/2,min:prices[0],max:prices[prices.length-1]}}
+function marketDeal(x){if(x.intent==="wanted")return"";const s=MARKET_STATS[x.category||"Other"],price=num(x.price);if(!s||s.count<2||price==null||price<=0||s.avg<=0)return"";const pct=Math.round((s.avg-price)/s.avg*100);return pct>0?`<span class="chip deal-chip">${pct}% below category avg</span>`:""}
+function marketSummary(rows){
+  const result=statsFor(rows.filter(x=>x.intent!=="wanted")),categories=Object.entries(MARKET_STATS).sort((a,b)=>a[0].localeCompare(b[0]));
+  return `<section class="market-strip" aria-label="Live market price summary"><div class="market-heading"><strong>Live market snapshot</strong><span>${result?`${result.count} priced sale${result.count===1?"":"s"} in current results`:"No priced sale listings in current results"}</span></div>
+${result?`<div><small>Average</small><b>${peso(result.avg)}</b></div><div><small>Median</small><b>${peso(result.median)}</b></div><div><small>Price range</small><b>${peso(result.min)}–${peso(result.max)}</b></div>`:""}
+<details class="market-breakdown"><summary>Category averages, medians and ranges</summary><div class="market-cats">${categories.length?categories.map(([name,s])=>`<div class="market-cat"><b>${esc(name)}</b><small>${s.count} listing${s.count===1?"":"s"} · average ${peso(s.avg)} · median ${peso(s.median)} · ${peso(s.min)}–${peso(s.max)}</small></div>`).join(""):'<p class="hint">No priced listings in the active distance zones.</p>'}</div></details></section>`
+}
 function zoneOf(x){return x.distance_km==null?"unknown":x.distance_km<=CFG.near_km?"near":x.distance_km<=CFG.far_km?"nearby":"far"}
 function where(x){const a=x.place||x.area||x.location_text||"",ap=x.geo_precision==="guess"||x.geo_precision==="geocoded"?" (approx.)":"";return (a?`<span>${pin}${esc(a)}${ap}</span>`:"")+(x.distance_km!=null?`<span>${x.distance_km} km away</span>`:"")+`<span>${clock}${esc(ago(x.posted_at||x.first_seen))}</span>`}
 function tags(x){let t="";if(isNew(x))t+='<span class="chip warn">New</span>';if(x.price_drop_pct>0)t+=`<span class="chip up">Down ${x.price_drop_pct}%</span>`;const c=CONF[x.confidence];if(c)t+=`<span class="chip ${c[1]}">${c[0]}</span>`;if(x.kind==="post")t+='<span class="chip">Group post</span>';const z=zoneOf(x);if(z==="far")t+='<span class="chip bad">Far</span>';if(z==="unknown")t+='<span class="chip">Location unknown</span>';if(x.price_note)t+='<span class="chip warn">Price corrected</span>';if(x.mismatch)t+='<span class="chip bad">Photos differ</span>';return t}
 function pic(x,i){const im=safeUrl(x.image_url);return `<div class="pic">${EMO[x.category]||"📦"}${im?`<img src="${esc(im)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-rm="">`:""}${i!=null?`<span class="rank">#${i+1}</span>`:""}</div>`}
 function card(x,i){
-  const w=x.intent==="wanted",buyers=(x.matches||[]).length;
-  return `<article class="card" data-open="${esc(x.hash)}"><div>${pic(x,i)}</div><div><div class="ttl"><button class="lk" data-open="${esc(x.hash)}">${esc(x.title)}</button></div><div class="meta">${where(x)}</div><div>${tags(x)}</div></div>
+  const w=x.intent==="wanted",buyers=(x.matches||[]).length,target=PRICE_ALERTS[x.hash],hit=target&&num(x.price)!=null&&num(x.price)<=target;
+  return `<article class="card${hit?" alert-hit":""}" data-open="${esc(x.hash)}"><div>${pic(x,i)}</div><div><div class="ttl"><button class="lk" data-open="${esc(x.hash)}">${esc(x.title)}</button></div><div class="meta">${where(x)}</div><div>${tags(x)}${marketDeal(x)}${target?`<span class="chip warn">${hit?"Alert hit · ":"Alert ≤ "}${peso(target)}</span>`:""}</div></div>
 ${w?`<div class="strip"><div><small>Buyer's budget</small><b class="pr">${x.price?peso(x.price):"not stated"}</b></div>${netTag(x)}</div>`:`<div class="strip"><div><small>Buy at</small><b class="pr">${peso(x.price)}</b></div>${x.sell_price?arrow+`<div><small>Sell at</small><b class="pr">${peso(x.sell_price)}</b></div>`:""}${netTag(x)}</div>${spread(x)}`}
-<div class="foot"><span>${w?(buyers?buyers+" seller"+(buyers>1?"s":"")+" can fill this":"No seller found yet"):(buyers?buyers+" buyer"+(buyers>1?"s":"")+" asking":"No buyer asking yet")}${!w&&x.sell_days?" · sells in ~"+Math.round(x.sell_days)+" d":""}</span><button class="btn" data-act="save" data-h="${esc(x.hash)}">${ST[x.hash]?"Saved":"Save"}</button></div></article>`}
+<div class="foot"><span>${w?(buyers?buyers+" seller"+(buyers>1?"s":"")+" can fill this":"No seller found yet"):(buyers?buyers+" buyer"+(buyers>1?"s":"")+" asking":"No buyer asking yet")}${!w&&x.sell_days?" · sells in ~"+Math.round(x.sell_days)+" d":""}</span><button class="btn" type="button" data-act="alert" data-h="${esc(x.hash)}">${target?"Edit alert":"Price alert"}</button><button class="btn" type="button" data-act="compare" data-h="${esc(x.hash)}" aria-pressed="${COMPARE.includes(x.hash)}">${COMPARE.includes(x.hash)?"Comparing":"Compare"}</button><button class="btn" type="button" data-act="save" data-h="${esc(x.hash)}">${ST[x.hash]?"Saved":"Save"}</button></div></article>`}
 const cats=rows=>["All",...[...new Set(rows.map(x=>x.category||"Other"))]];
 function zoneRow(rows){const z={near:0,nearby:0,far:0,unknown:0};rows.forEach(x=>z[zoneOf(x)]++);return `<div class="row" data-role="zones" aria-label="Distance filter">${[["near","Near"],["nearby","Nearby"],["unknown","Location unknown"],["far","Far"]].map(([k,l])=>`<button class="btn" data-z="${k}" aria-pressed="${ZONES[k]}">${l} (${z[k]})</button>`).join("")}${PLACE?`<button class="btn" data-place="">${PLACE==="__none"?"No place":esc(PLACE)} ✕</button>`:""}</div>`}
 const chipRow=rows=>`<div class="row" data-role="cats">${cats(rows).map(c=>`<button class="btn" data-cat="${esc(c)}" aria-pressed="${c==cat}">${esc(c)}</button>`).join("")}</div>`+zoneRow(rows);
@@ -67,10 +80,56 @@ function marketControls(rows,includeStatus=false){
   const items=filtered(rows),sorts=sortOptions.map(([v,l])=>`<option value="${v}"${v===SORT?" selected":""}>${l}</option>`).join("");
   return `${chipRow(rows)}<div class="tools">${includeStatus?`<select id="status" aria-label="Filter by listing status"><option value="sell"${KIND==="sell"?" selected":""}>For sale</option><option value="wanted"${KIND==="wanted"?" selected":""}>Wanted</option><option value="all"${KIND==="all"?" selected":""}>All types</option></select>`:""}<input id="q" type="search" placeholder="Search title, model, place…" aria-label="Search listings" value="${esc(QS)}"><select id="sort" aria-label="Sort by">${sorts}</select></div>
 <div class="row">${[["profit","Profitable only"],["fresh","New since last visit ("+sells().filter(isNew).length+")"],["drops","Price drops"],["saved","Saved ("+Object.keys(ST).filter(h=>ST[h]).length+")"]].map(([k,l])=>`<button class="btn" type="button" data-f="${k}" aria-pressed="${!!F[k]}">${l}</button>`).join("")}<button class="btn" type="button" data-reset>Reset filters</button><button class="btn" type="button" data-refresh>Refresh listings</button></div>
+${presetControls()}
 <p class="result-count" aria-live="polite">${items.length?`Showing ${Math.min(items.length,100)} of ${items.length} result${items.length===1?"":"s"}`:"0 results"}</p>`;
 }
+function presetControls(){
+  const names=Object.keys(PRESETS).filter(n=>n.trim()&&n.length<=40).sort((a,b)=>a.localeCompare(b));
+  return `<div class="workflow-tools" aria-label="Filter presets"><select id="presetSelect" aria-label="Load saved filter preset"><option value="">Saved presets…</option>${names.map(n=>`<option value="${esc(n)}"${n===ACTIVE_PRESET?" selected":""}>${esc(n)}</option>`).join("")}</select><input id="presetName" maxlength="40" aria-label="Preset name" placeholder="Name these filters"><button class="btn" type="button" id="presetSave">Save preset</button><button class="btn" type="button" id="presetDelete"${ACTIVE_PRESET?"":" disabled"}>Delete preset</button><button class="btn" type="button" data-export-visible>Export visible CSV</button></div>`;
+}
+function presetState(){return{view:VIEW,category:cat,query:QS,sort:SORT,status:KIND,filters:{...F},zones:{...ZONES},place:PLACE}}
+function applyPreset(value){
+  if(!isRecord(value))return false;
+  const views=new Set(NAV.map(([v])=>v)),filters=isRecord(value.filters)?value.filters:{},zones=isRecord(value.zones)?value.zones:{};
+  VIEW=views.has(value.view)?value.view:"flips";cat=typeof value.category==="string"?value.category.slice(0,60):"All";
+  QS=typeof value.query==="string"?value.query.slice(0,200).trim().toLowerCase():"";
+  SORT=SORTS[value.sort]?value.sort:"score";KIND=["sell","wanted","all"].includes(value.status)?value.status:"sell";
+  F={profit:filters.profit===true,fresh:filters.fresh===true,saved:filters.saved===true,drops:filters.drops===true};
+  ZONES={near:zones.near===true,nearby:zones.nearby===true,unknown:zones.unknown===true,far:zones.far===true};
+  if(!Object.values(ZONES).some(Boolean))ZONES={near:true,nearby:true,unknown:true,far:false};
+  PLACE=typeof value.place==="string"?value.place.slice(0,100):"";
+  return true
+}
+function savePreset(){
+  const name=$("presetName")?.value.trim();
+  if(!name||name.length>40){note("Enter a preset name (up to 40 characters).");return}
+  if(!Object.prototype.hasOwnProperty.call(PRESETS,name)&&Object.keys(PRESETS).length>=20){note("You can save up to 20 filter presets.");return}
+  const next=Object.assign(Object.create(null),PRESETS);next[name]=presetState();
+  if(!writeStored("mf-filter-presets",JSON.stringify(next))){note("Could not save this preset. Check browser storage settings.");return}
+  PRESETS=next;ACTIVE_PRESET=name;render();note("Filter preset saved.")
+}
+function removePreset(){
+  if(!ACTIVE_PRESET||!Object.prototype.hasOwnProperty.call(PRESETS,ACTIVE_PRESET))return;
+  const next=Object.assign(Object.create(null),PRESETS);delete next[ACTIVE_PRESET];
+  if(!writeStored("mf-filter-presets",JSON.stringify(next))){note("Could not delete this preset. Check browser storage settings.");return}
+  PRESETS=next;ACTIVE_PRESET="";render();note("Filter preset deleted.")
+}
+function currentVisibleRows(){
+  if(VIEW==="flips")return sortRows(filtered(sells().filter(x=>x.net_profit>0))).slice(0,100);
+  if(VIEW==="buy")return sortRows(filtered(KIND==="wanted"?wants():KIND==="all"?ALL:sells())).slice(0,100);
+  if(VIEW==="sell")return filtered(wants()).sort((a,b)=>(num(b.score)??0)-(num(a.score)??0)).slice(0,40);
+  return[]
+}
+function exportVisible(){
+  const rows=currentVisibleRows();if(!rows.length){note("There are no visible listings to export.");return}
+  const q=value=>{const s=String(value??""),safe=typeof value==="string"&&/^[\s]*[=+\-@]/.test(s)?"'"+s:s;return'"'+safe.replace(/"/g,'""')+'"'},
+    cols=["title","category","intent","price","sell_price","net_profit","margin_pct","distance_km","place","posted_at","url"],
+    csv=[cols,...rows.map(x=>cols.map(k=>x[k]??""))].map(r=>r.map(q).join(",")).join("\r\n"),
+    href=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"})),a=document.createElement("a");
+  a.href=href;a.download="market-flow-visible-listings.csv";a.click();setTimeout(()=>URL.revokeObjectURL(href),0);note(`Exported ${rows.length} visible listing${rows.length===1?"":"s"}.`)
+}
 function clearFilters(){
-  cat="All";QS="";SORT="score";KIND="sell";F={profit:false,fresh:false,saved:false,drops:false};
+  cat="All";QS="";SORT="score";KIND="sell";F={profit:false,fresh:false,saved:false,drops:false};ACTIVE_PRESET="";
   ZONES={near:true,nearby:true,unknown:true,far:false};PLACE="";
   render();note("Filters reset.");$("q")?.focus();
 }
@@ -85,18 +144,18 @@ function vFlips(){
   const fl=sells().filter(x=>x.net_profit>0),best=fl.filter(x=>ZONES[zoneOf(x)]).reduce((m,x)=>Math.max(m,x.net_profit),0),L=sortRows(filtered(fl)),pr=products().slice(0,5);
   return `<div class="tiles"><div class="tile"><span class="num">${best?peso(best):"-"}</span><small>best profit on one flip</small></div><div class="tile"><span class="num">${fl.filter(x=>ZONES[zoneOf(x)]).length}</span><small>flips worth doing</small></div><div class="tile"><span class="num">${wants().length}</span><small>buyers asking</small></div><div class="tile"><span class="num">${GONE}</span><small>sold or removed (48 h)</small></div></div>
 <h2>Top products to flip</h2><p class="hint">Ranked by profit per item, demand and open buyer requests.</p>${pr.length?`<div class="panel">${pr.map(prodRow).join("")}</div>`:'<div class="empty">Nothing profitable yet. Run a scan, or open this page with ?demo to preview.</div>'}
-<h2>Best flips right now</h2><p class="hint">Buy from the seller, sell to the buyer or at the market price. Profit is after fees and travel.</p>${marketControls(fl)}<div class="list">${L.length?L.slice(0,100).map(card).join(""):'<div class="empty">No flips match. Adjust or reset your filters.</div>'}</div>`}
+<h2>Best flips right now</h2><p class="hint">Buy from the seller, sell to the buyer or at the market price. Profit is after fees and travel.</p>${marketControls(fl)}${marketSummary(L)}<div class="list">${L.length?L.slice(0,100).map(card).join(""):'<div class="empty">No flips match. Adjust or reset your filters.</div>'}</div>`}
 function vBuy(){
   const rows=KIND==="wanted"?wants():KIND==="all"?ALL:sells(),L=sortRows(filtered(rows));
   return `<h2>Buy</h2><p class="hint">${KIND==="wanted"?'People looking to buy near you.':KIND==="all"?'For-sale listings and wanted posts near you.':'Every listing and group post for sale near you.'}</p>${marketControls(rows,true)}
-<div class="list">${L.length?L.slice(0,100).map((x,i)=>card(x,i)).join(""):LOAD_STATE==="ready"?(ALL.length?'<div class="empty">No items match. Adjust or reset your filters.</div>':'<div class="empty">No listings yet. Run a scan, then refresh.</div>'):""}</div>`}
+${marketSummary(L)}<div class="list">${L.length?L.slice(0,100).map((x,i)=>card(x,i)).join(""):LOAD_STATE==="ready"?(ALL.length?'<div class="empty">No items match. Adjust or reset your filters.</div>':'<div class="empty">No listings yet. Run a scan, then refresh.</div>'):""}</div>`}
 const sim=(a,b)=>{const A=new Set(String(a).toLowerCase().split(/\W+/).filter(Boolean)),B=new Set(String(b).toLowerCase().split(/\W+/).filter(Boolean));const i=[...A].filter(t=>B.has(t)).length;return i/(A.size+B.size-i||1)};
 const med=a=>{const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length?(s.length%2?s[m]:(s[m-1]+s[m])/2):null};
 function vSell(){
-  const W=filtered(wants()).sort((a,b)=>b.score-a.score),stock=TR.filter(t=>t.sell==null),pr=products();
+  const W=filtered(wants()).sort((a,b)=>(num(b.score)??0)-(num(a.score)??0)),stock=TR.filter(t=>t.sell==null),pr=products();
   const stockRows=stock.map(t=>{const m=sells().filter(x=>sim(t.item,x.name||x.title)>=.4).map(x=>x.sell_price||x.price),md=med(m);return `<div class="ag"><div><b>${esc(t.item)}</b><span>${md?`Market about ${peso(md)} from ${m.length} listing${m.length>1?"s":""}. List at ${peso(Math.round(md*.97/50)*50)}. You paid ${peso(t.buy)}.`:"No comparable listings yet. You paid "+peso(t.buy)+"."}</span></div></div>`}).join("");
   return `<h2>Sell</h2><p class="hint">Who wants to buy, what is in demand, and what to list your own stock at.</p>
-<h3>Buyers asking near you</h3>${chipRow(wants())}<div class="list">${W.length?W.slice(0,40).map(card).join(""):'<div class="empty">No "wanted" posts yet. Add public Facebook groups in Settings.</div>'}</div>
+${marketSummary(marketRows())}<div class="row"><button class="btn" type="button" data-export-visible>Export visible CSV</button></div><h3>Buyers asking near you</h3>${chipRow(wants())}<div class="list">${W.length?W.slice(0,40).map(card).join(""):'<div class="empty">No "wanted" posts yet. Add public Facebook groups in Settings.</div>'}</div>
 <h3>In demand</h3>${pr.length?`<div class="panel">${pr.slice(0,12).map(prodRow).join("")}</div>`:'<div class="empty">No data yet.</div>'}
 <h3>Your stock</h3>${stockRows||'<div class="empty">Items you log in Profit and have not sold show up here with a suggested price.</div>'}`}
 function vProfit(){
@@ -154,6 +213,7 @@ function errorView(){return `<div class="empty"><h2>Listings could not be loaded
 const URL_KEYS=["view","q","category","sort","status","saved","profit","fresh","drops","zone","place","item"];
 function restoreUrlState(){
   const p=new URLSearchParams(location.search),views=new Set(NAV.map(([v])=>v));
+  ACTIVE_PRESET="";
   VIEW=views.has(p.get("view"))?p.get("view"):"flips";
   QS=(p.get("q")||"").slice(0,200).trim().toLowerCase();
   cat=(p.get("category")||"All").slice(0,60)||"All";
@@ -183,6 +243,8 @@ function syncUrl(){
 }
 function render(){
   const main=$("main"),nav=$("nav");if(!main||!nav)return;
+  const grouped=Object.create(null);marketRows().forEach(x=>{(grouped[x.category||"Other"]??=[]).push(x)});
+  MARKET_STATS=Object.create(null);for(const [name,rows] of Object.entries(grouped)){const stats=statsFor(rows);if(stats)MARKET_STATS[name]=stats}
   const lm=ALL.reduce((m,x)=>Math.max(m,timestamp(x.last_seen)||0),0),m=lm?Math.round((Date.now()-lm)/6e4):null;
   const updated=$("upd");if(updated)updated.textContent=DEMO?"Demo data, not your real listings":LOAD_STATE==="loading"&&ALL.length===0?"Loading listings…":m==null?(C.url?"No listings yet":"Not connected"):"Last scan "+(m<60?m+" min":Math.floor(m/60)+" h")+" ago";
   if(!DEMO&&m!=null&&m>180)note("The scanner has not saved anything for over 3 hours. Check the Actions tab on GitHub.");
@@ -193,7 +255,86 @@ function render(){
   main.innerHTML=LOAD_STATE==="loading"&&ALL.length===0?loadingView():LOAD_STATE==="error"&&ALL.length===0?errorView():({flips:vFlips,buy:vBuy,sell:vSell,places:vPlaces,profit:vProfit,settings:vSettings}[VIEW]||vFlips)();
   if(VIEW=="places")initMap(ALL.filter(x=>ZONES[zoneOf(x)]));
   if(VIEW=="settings"&&!SETT&&PASS&&!TRIED){TRIED=true;unlock(PASS,false,true)}
-  syncUrl();
+  renderCompareBar();syncUrl();
+}
+function renderCompareBar(){
+  const bar=$("compareBar");if(!bar)return;
+  COMPARE=COMPARE.filter(hash=>ALL.some(x=>x.hash===hash));
+  document.body.classList.toggle("has-compare",COMPARE.length>0);
+  bar.hidden=COMPARE.length===0;
+  if(bar.hidden){bar.textContent="";return}
+  bar.innerHTML=`<div><span class="hint">${COMPARE.length} of 4 listings selected</span><div class="compare-actions"><button class="btn pri" type="button" data-compare-now${COMPARE.length<2?" disabled":""}>Compare now</button><button class="btn" type="button" data-compare-clear>Clear</button></div></div>`
+}
+function toggleCompare(hash){
+  if(COMPARE.includes(hash))COMPARE=COMPARE.filter(h=>h!==hash);
+  else if(COMPARE.length>=4){note("Compare up to 4 listings at a time.");return}
+  else COMPARE=[...COMPARE,hash];
+  render()
+}
+function comparisonHtml(items){
+  const allSell=items.every(x=>x.intent!=="wanted"),prices=allSell?items.map((x,i)=>({i,price:num(x.price)})).filter(x=>x.price!=null&&x.price>0):[],
+    bestPrice=prices.length?prices.reduce((a,b)=>a.price<=b.price?a:b).i:-1,
+    profits=items.map((x,i)=>({i,value:num(x.net_profit)})).filter(x=>x.value!=null),
+    bestProfit=profits.length?profits.reduce((a,b)=>a.value>=b.value?a:b).i:-1;
+  const value=(x,key)=>{if(key==="price")return x.price==null?"—":`${x.intent==="wanted"?"Budget":"Asking"}: ${peso(x.price)}`;
+    if(key==="deal"){if(x.intent==="wanted")return"—";const s=MARKET_STATS[x.category||"Other"],p=num(x.price);if(!s||s.count<2||s.avg<=0||p==null)return"Insufficient comparables";const pct=Math.round((s.avg-p)/s.avg*100);return pct>0?`${pct}% below average`:pct<0?`${Math.abs(pct)}% above average`:"At average"}
+    if(key==="net")return x.net_profit==null?"—":peso(x.net_profit);
+    if(key==="margin")return x.margin_pct==null?"—":`${x.margin_pct}%`;
+    if(key==="distance")return x.distance_km==null?"Unknown":`${x.distance_km} km`;
+    if(key==="condition")return x.condition&&x.condition!=="unknown"?x.condition:"Unknown";
+    if(key==="posted")return ago(x.posted_at||x.first_seen)||"Unknown";
+    return"—"};
+  const rows=[["Status","status"],["Price","price"],["Relative to category","deal"],["Expected net profit","net"],["Estimated return","margin"],["Distance","distance"],["Condition","condition"],["Posted","posted"]];
+  return `<div class="compare-table-wrap" role="region" aria-label="Side-by-side listing comparison" tabindex="0"><table class="compare-table"><caption class="hint">Lowest asking price and highest estimated net profit are highlighted where comparable.</caption><thead><tr><th scope="col">Metric</th>${items.map(x=>`<th scope="col" class="compare-title">${esc(x.title)}</th>`).join("")}</tr></thead><tbody>${rows.map(([label,key])=>`<tr><th scope="row">${label}</th>${items.map((x,i)=>{const text=key==="status"?(x.intent==="wanted"?"Wanted":"For sale"):value(x,key),best=key==="price"&&i===bestPrice||key==="net"&&i===bestProfit;return `<td${best?' class="compare-best"':""}>${esc(text)}${best?` <span class="chip deal-chip">${key==="price"?"Best price":"Best value"}</span>`:""}</td>`}).join("")}</tr>`).join("")}</tbody></table></div>`
+}
+function openCompare(){
+  const dialog=$("compareDialog"),content=$("compareContent"),items=COMPARE.map(hash=>ALL.find(x=>x.hash===hash)).filter(Boolean);
+  if(items.length<2){note("Select at least 2 listings to compare.");return}
+  if(!dialog||typeof dialog.showModal!=="function"){note("This browser does not support the comparison dialog.");return}
+  content.innerHTML=comparisonHtml(items);dialog.showModal()
+}
+function openPriceAlert(hash){
+  const item=ALL.find(x=>x.hash===hash),dialog=$("alertDialog");if(!item||!dialog)return;
+  ALERT_HASH=hash;$("alertItem").textContent=item.title;
+  $("alertTarget").value=PRICE_ALERTS[hash]??(num(item.price)||"");
+  $("alertRemove").hidden=!PRICE_ALERTS[hash];
+  if(typeof dialog.showModal!=="function"){note("This browser does not support price alerts.");return}
+  dialog.showModal();$("alertTarget").focus()
+}
+function persistAlert(remove=false){
+  if(!ALERT_HASH)return;
+  const target=num($("alertTarget").value);
+  if(!remove&&(target==null||target<=0||target>1e12)){note("Enter a target price greater than 0 and no more than ₱1 trillion.");$("alertTarget").focus();return}
+  const next=Object.assign(Object.create(null),PRICE_ALERTS);
+  if(remove)delete next[ALERT_HASH];else next[ALERT_HASH]=target;
+  if(!writeStored("mf-price-alerts",JSON.stringify(next))){note("Could not save this price alert. Check browser storage settings.");return}
+  PRICE_ALERTS=next;$("alertDialog").close();render();note(remove?"Price alert removed.":"Price alert saved.")
+}
+function commandList(){
+  return [...NAV.map(([view,label])=>({id:"view-"+view,label:"Go to "+label,detail:"Navigate to the "+label+" view"})),
+    {id:"reset",label:"Reset filters",detail:"Clear search, sort and filters"},
+    {id:"saved",label:"Show saved listings",detail:"Open Buy with the Saved filter"},
+    {id:"export",label:"Export visible listings",detail:"Download the current result cards as CSV"},
+    {id:"refresh",label:"Refresh listings",detail:"Fetch the latest market data"},
+    {id:"compare",label:"Compare selected listings",detail:`${COMPARE.length} selected · select up to 4`}]
+}
+function drawCommands(query=""){
+  const list=$("commandList"),q=query.trim().toLowerCase();if(!list)return;
+  const matches=commandList().filter(c=>(c.label+" "+c.detail).toLowerCase().includes(q));
+  list.innerHTML=matches.length?matches.map(c=>`<button class="btn" type="button" data-command="${c.id}">${esc(c.label)}<small>${esc(c.detail)}</small></button>`).join(""):'<p class="hint">No matching commands.</p>'
+}
+function openCommands(){
+  const dialog=$("commandDialog");if(!dialog||typeof dialog.showModal!=="function"){note("This browser does not support the command palette.");return}
+  drawCommands();dialog.showModal();$("commandInput").value="";$("commandInput").focus()
+}
+function runCommand(id){
+  $("commandDialog").close();
+  if(id.startsWith("view-")){const view=id.slice(5);VIEW=view;cat="All";QS="";KIND="sell";PLACE="";F={profit:false,fresh:false,saved:false,drops:false};ACTIVE_PRESET="";closeSheet();render();scrollTo(0,0);return}
+  if(id==="reset"){clearFilters();return}
+  if(id==="saved"){VIEW="buy";cat="All";QS="";KIND="sell";PLACE="";SORT="score";F={profit:false,fresh:false,saved:true,drops:false};ACTIVE_PRESET="";render();return}
+  if(id==="export"){exportVisible();return}
+  if(id==="refresh"){load(true);return}
+  if(id==="compare")openCompare()
 }
 // ---------- preview sheet ----------
 let CUR=null,LASTF=null,PENDING_ITEM="";
@@ -273,16 +414,18 @@ document.addEventListener("click",async e=>{
   const t=e.target instanceof Element?e.target:null;if(!t)return;const act=t.closest("[data-act]");
   if(act){const a=act.dataset.act,h=act.dataset.h;
     if(a=="close")closeSheet();
+    if(a=="compare"){toggleCompare(h);return}
+    if(a=="alert"){openPriceAlert(h);return}
     if(a=="save"){ST[h]=!ST[h];if(writeStored("mf-saved",JSON.stringify(ST))){note(ST[h]?"Saved item.":"Removed from saved items.");render()}else{ST[h]=!ST[h];note("Could not save this item. Check browser storage settings.")}}
     if(a=="copy"){const field=$("offerTxt"),ok=field&&await copyText(field.value);note(ok?"Offer message copied.":"Could not copy the offer message.");if(ok)act.textContent="Copied"}
     if(a=="copylink"){const ok=await copyText(detailUrl(h));note(ok?"Shareable listing link copied.":"Could not copy the listing link.")}
     if(a=="copyinfo"){const x=ALL.find(y=>y.hash===h);if(x){const info=[x.title,peso(x.price),x.place||x.area||x.location_text||"",safeUrl(x.url)].filter(Boolean).join("\n");note(await copyText(info)?"Listing details copied.":"Could not copy listing details.")}}
       if(a=="bought"){const x=ALL.find(y=>y.hash===h),n=parseFloat(prompt("How much did you pay (₱)?",x&&x.price));if(x&&Number.isFinite(n)&&n>0){note(addTrade(x.title,x.category,n)?"Added to your profit tracker.":"Added for this session, but browser storage is unavailable.");act.textContent="Added to Profit"}}
     return}
-  const nb=t.closest("#nav [data-v]");if(nb){VIEW=nb.dataset.v;cat="All";QS="";KIND="sell";PLACE="";F={profit:false,fresh:false,saved:false,drops:false};closeSheet();render();scrollTo(0,0);return}
+  const nb=t.closest("#nav [data-v]");if(nb){VIEW=nb.dataset.v;cat="All";QS="";KIND="sell";PLACE="";F={profit:false,fresh:false,saved:false,drops:false};ACTIVE_PRESET="";closeSheet();render();scrollTo(0,0);return}
   const big=t.closest("[data-big]");if(big){const main=$("gmain");if(main)main.innerHTML=`<img class="big" src="${esc(big.dataset.big)}" alt="" referrerpolicy="no-referrer">`;document.querySelectorAll(".thumbs img").forEach(i=>i.setAttribute("aria-current",String(i===big)));return}
-  const cb=t.closest("[data-cat]");if(cb){cat=cb.dataset.cat;render();return}
-  const fb=t.closest("[data-f]");if(fb){F[fb.dataset.f]=!F[fb.dataset.f];render();return}
+  const cb=t.closest("[data-cat]");if(cb){cat=cb.dataset.cat;ACTIVE_PRESET="";render();return}
+  const fb=t.closest("[data-f]");if(fb){F[fb.dataset.f]=!F[fb.dataset.f];ACTIVE_PRESET="";render();return}
   if(t.closest("[data-reset]")){clearFilters();return}
   if(t.closest("[data-refresh]")){load(true);return}
   const op=t.closest("[data-open]");if(op&&!t.closest("a")){openSheet(op.dataset.open);return}
@@ -296,13 +439,24 @@ document.addEventListener("click",async e=>{
   if(t.id=="sSave"){saveSettings();return}
   if(t.id=="scanBtn"){scanNow(t);return}
 });
-document.addEventListener("input",e=>{if(e.target.id==="q"){QS=e.target.value.trim().toLowerCase();const pos=e.target.selectionStart;clearTimeout(SEARCH_TIMER);SEARCH_TIMER=setTimeout(()=>{render();const q=$("q");if(q){q.focus();q.setSelectionRange(pos,pos)}},180)}});
+document.addEventListener("input",e=>{if(e.target.id==="q"){QS=e.target.value.trim().toLowerCase();ACTIVE_PRESET="";const pos=e.target.selectionStart;clearTimeout(SEARCH_TIMER);SEARCH_TIMER=setTimeout(()=>{render();const q=$("q");if(q){q.focus();q.setSelectionRange(pos,pos)}},180)}
+  if(e.target.id==="commandInput")drawCommands(e.target.value)});
 document.addEventListener("change",e=>{
-  if(e.target.id==="sort"&&SORTS[e.target.value]){SORT=e.target.value;render()}
-  if(e.target.id==="status"&&["sell","wanted","all"].includes(e.target.value)){KIND=e.target.value;cat="All";render()}
+  if(e.target.id==="sort"&&SORTS[e.target.value]){SORT=e.target.value;ACTIVE_PRESET="";render()}
+  if(e.target.id==="status"&&["sell","wanted","all"].includes(e.target.value)){KIND=e.target.value;cat="All";ACTIVE_PRESET="";render()}
+  if(e.target.id==="presetSelect"&&e.target.value){const name=e.target.value;if(Object.prototype.hasOwnProperty.call(PRESETS,name)&&applyPreset(PRESETS[name])){ACTIVE_PRESET=name;render()}else note("This saved preset is invalid.")}
 });
 document.addEventListener("keydown",e=>{
-  if(e.key==="Escape"&&CUR){closeSheet();return}
+  if((e.ctrlKey||e.metaKey)&&!e.altKey&&e.key.toLowerCase()==="k"){e.preventDefault();const palette=$("commandDialog");if(palette.open)palette.close();else openCommands();return}
+  if($("commandDialog")?.open&&(e.key==="ArrowDown"||e.key==="ArrowUp")){
+    const buttons=[...$("commandList").querySelectorAll("button[data-command]")];if(buttons.length){e.preventDefault();const index=buttons.indexOf(document.activeElement),step=e.key==="ArrowDown"?1:-1;buttons[(index+step+buttons.length)%buttons.length].focus()}return
+  }
+  if(e.key==="Enter"&&e.target.id==="commandInput"){const first=$("commandList").querySelector("button[data-command]");if(first){e.preventDefault();first.click();return}}
+  if(e.key==="Escape"){
+    const dialog=["commandDialog","alertDialog","compareDialog"].map($).find(d=>d&&d.open);
+    if(dialog){dialog.close();return}
+    if(CUR){closeSheet();return}
+  }
   if(e.key!=="Tab"||!CUR)return;
   const sheet=$("sheet"),focusable=sheet?[...sheet.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')].filter(el=>!el.hidden):[];
   if(!focusable.length){e.preventDefault();sheet&&sheet.focus();return}
@@ -357,9 +511,19 @@ async function changePass(){
   try{const r=await rpc("mf_change_pass",{p_pass:PASS,p_new:np});if(!r.ok)throw new Error(r.error||"Not changed");PASS=np;try{sessionStorage.setItem("mf-pass-s",np);if(localStorage.getItem("mf-pass"))localStorage.setItem("mf-pass",np)}catch(e){}$("nPass").value="";note("Passcode changed.")}catch(e){note("Could not change it: "+e.message)}}
 document.addEventListener("click",async e=>{
   const t=e.target instanceof Element?e.target:null;if(!t)return;
-  const z=t.closest("[data-z]");if(z){ZONES[z.dataset.z]=!ZONES[z.dataset.z];render();return}
-  const gp=t.closest("[data-goplace]");if(gp){PLACE=gp.dataset.goplace||"__none";VIEW="buy";cat="All";render();scrollTo(0,0);return}
-  const pl=t.closest("[data-place]");if(pl){PLACE=pl.dataset.place;render();return}
+  const close=t.closest("[data-dialog-close]");if(close){$(close.dataset.dialogClose)?.close();return}
+  const command=t.closest("[data-command]");if(command){runCommand(command.dataset.command);return}
+  if(t.id==="commandBtn"){openCommands();return}
+  if(t.id==="presetSave"){savePreset();return}
+  if(t.id==="presetDelete"){removePreset();return}
+  if(t.closest("[data-export-visible]")){exportVisible();return}
+  if(t.closest("[data-compare-now]")){openCompare();return}
+  if(t.closest("[data-compare-clear]")){COMPARE=[];render();return}
+  if(t.id==="alertSave"){persistAlert();return}
+  if(t.id==="alertRemove"){persistAlert(true);return}
+  const z=t.closest("[data-z]");if(z){ZONES[z.dataset.z]=!ZONES[z.dataset.z];ACTIVE_PRESET="";render();return}
+  const gp=t.closest("[data-goplace]");if(gp){PLACE=gp.dataset.goplace||"__none";VIEW="buy";cat="All";ACTIVE_PRESET="";render();scrollTo(0,0);return}
+  const pl=t.closest("[data-place]");if(pl){PLACE=pl.dataset.place;ACTIVE_PRESET="";render();return}
   const act=t.closest("[data-act]");
   if(act&&act.dataset.act==="copyopen"){
     const x=ALL.find(y=>y.hash===act.dataset.h),field=$("offerTxt");if(!x||!field)return;
@@ -419,6 +583,7 @@ const DEMO_ROWS=()=>{const t=m=>new Date(Date.now()-m*6e4).toISOString(),b={sour
 {...b,hash:"d4",category:"Peripherals",title:"Keychron K2 mechanical keyboard",name:"keychron k2",price:2200,sell_price:3000,sell_basis:"ai",confidence:"D",net_profit:340,margin_pct:15,travel_cost:30,score:55,demand:70,place:"San Fernando",lat:15.03,lng:120.69,distance_km:20,geo_precision:"guess",specs:["75% layout","Brown switches"],offer_price:2000,first_seen:t(2000),posted_at:t(2000)},
 {...b,hash:"d5",category:"Laptops",title:"MacBook Air M1 8GB 256GB",name:"macbook air m1",price:33000,sell_price:39000,sell_basis:"sold",confidence:"B",net_profit:2200,margin_pct:7,travel_cost:340,score:62,demand:88,place:"Manila",lat:14.6,lng:120.98,distance_km:86,condition:"like new",specs:["M1","8GB RAM","256GB SSD"],offer_price:30500,first_seen:t(700),posted_at:t(700)},
 {...b,hash:"d6",category:"Audio",title:"AirPods Pro 2, sealed",name:"airpods pro 2",price:7200,sell_price:9000,sell_basis:"asking",confidence:"C",net_profit:610,margin_pct:8,travel_cost:0,score:50,demand:80,place:"",distance_km:null,geo_precision:"none",offer_price:6500,first_seen:t(1500),posted_at:t(1500)},
+{...b,hash:"d7",category:"Gaming",title:"Nintendo Switch Lite with carry case",name:"switch lite",price:6000,sell_price:8000,sell_basis:"asking",confidence:"C",net_profit:900,margin_pct:15,travel_cost:40,score:58,demand:75,place:"Mabalacat",lat:15.22,lng:120.57,distance_km:9.4,condition:"good",specs:["32GB","Includes carry case"],summary:"Switch Lite with a carry case in good condition.",offer_price:5500,first_seen:t(150),posted_at:t(150)},
 {...b,hash:"w1",category:"Gaming",kind:"post",source:"facebook_groups",intent:"wanted",title:"WTB Nintendo Switch OLED, budget 14k",name:"switch oled",price:14000,score:70,demand:80,place:"Mabalacat",lat:15.22,lng:120.57,distance_km:9.4,url:"https://www.facebook.com/groups/demo/posts/1",first_seen:t(120),posted_at:t(120),matches:[{hash:"d1",title:"Nintendo Switch OLED, with dock and 2 games",price:10500,net:1200}]},
 {...b,hash:"w2",category:"Desktops & Parts",kind:"post",source:"facebook_groups",intent:"wanted",title:"Looking for RTX 3060, up to 12k",name:"rtx 3060",price:12000,score:62,demand:75,place:"Angeles",lat:15.15,lng:120.59,distance_km:10.8,url:"https://www.facebook.com/groups/demo/posts/2",first_seen:t(500),posted_at:t(500),matches:[{hash:"d2",title:"RTX 3060 12GB, used 1 year",price:9000,net:1900}]}]};
 async function loadCfg(){if(DEMO||!API()||typeof C.anonKey!=="string"||!C.anonKey)return;try{const c=await rpc("mf_public_config",{});if(c&&c.near_km!=null)CFG=pickCfg(c)}catch(e){console.warn("Could not load public dashboard settings:",e.message)}}
