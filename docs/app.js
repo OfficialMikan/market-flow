@@ -4,24 +4,33 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const peso=v=>v==null||isNaN(v)?"?":(v<0?"-":"")+"₱"+Math.abs(Math.round(v)).toLocaleString("en-PH");
 const num=v=>v==null||v===""?null:(isFinite(+v)?+v:null);
-const mins=iso=>iso?Math.max(0,Math.round((Date.now()-new Date(iso))/6e4)):null;
+const timestamp=iso=>{const t=Date.parse(iso||"");return Number.isFinite(t)?t:null};
+const mins=iso=>{const t=timestamp(iso);return t==null?null:Math.max(0,Math.round((Date.now()-t)/6e4))};
 const ago=iso=>{const m=mins(iso);return m==null?"":m<60?m+" min ago":m<1440?Math.floor(m/60)+" h ago":Math.floor(m/1440)+" d ago"};
-const safeUrl=u=>/^https:\/\//.test(u||"")?u:"";
+const safeUrl=u=>{try{const x=new URL(String(u||""));return x.protocol==="https:"&&!x.username&&!x.password&&x.href.length<=2048?x.href:""}catch(e){return""}};
+const readStored=(key,fallback)=>{try{const v=localStorage.getItem(key);return v==null?fallback:v}catch(e){return fallback}};
+const writeStored=(key,value)=>{try{localStorage.setItem(key,value);return true}catch(e){return false}};
+const readJson=(key,fallback,valid)=>{try{const v=JSON.parse(readStored(key,"null"));return valid(v)?v:fallback}catch(e){return fallback}};
+const isRecord=v=>v&&typeof v==="object"&&!Array.isArray(v);
 const EMO={"Phones":"📱","Tablets & Wearables":"⌚","Laptops":"💻","Desktops & Parts":"🖥️","Monitors":"🖵","Peripherals":"⌨️","Audio":"🎧","Gaming":"🎮","Cameras & Drones":"📷","Networking & Storage":"💾","Smart Home & Power":"🔌","Printers & 3D":"🖨️","Other":"📦"};
 const BASIS={buyer:"a buyer is asking",sold:"recent sold prices",asking:"current asking prices",ai:"an AI estimate"},CONF={A:["Buyer found","up"],B:["Sold comps","up"],C:["Market comps",""],D:["Estimate","warn"]};
 const IC={flips:'<path d="M4 8h13l-3-3M20 16H7l3 3"/>',buy:'<path d="M3 12V4h8l9 9-8 8-9-9z"/><path d="M7.5 7.5h.01"/>',sell:'<path d="M12 3v18M16 7.5c0-1.7-1.8-3-4-3s-4 1.3-4 3 1.8 2.6 4 3 4 1.3 4 3-1.8 3-4 3-4-1.3-4-3"/>',profit:'<path d="M4 20V10M10 20V5M16 20v-7M22 20H2"/>',settings:'<path d="M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4"/>',places:'<path d="M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/>'};
 const NAV=[["flips","Flips"],["buy","Buy"],["sell","Sell"],["places","Places"],["profit","Profit"],["settings","Settings"]];
-let ALL=[],GONE=0,VIEW="flips",cat="All",QS="",SORT="score",F={profit:false,fresh:false,saved:false,drops:false},ST={},TR=[],PRIV={},PASS="",DEMO=/[?&]demo/.test(location.search);
-try{ST=JSON.parse(localStorage.getItem("mf-saved")||"{}");TR=JSON.parse(localStorage.getItem("mf-trades")||"[]");PASS=localStorage.getItem("mf-pass")||sessionStorage.getItem("mf-pass-s")||""}catch(e){}
-const LV=+(localStorage.getItem("mf-visit")||Date.now()-3*36e5);
-let ZONES={near:true,nearby:true,unknown:true,far:false},PLACE="",CFG={near_km:15,far_km:50,haggle_pct:5,fee_pct:3},SETT=null,OF={},MAP=null,UNLOCK_MSG="",TRIED=false;
-try{OF=JSON.parse(localStorage.getItem("mf-offers")||"{}")}catch(e){}
-document.addEventListener("visibilitychange",()=>{if(document.hidden)try{localStorage.setItem("mf-visit",Date.now())}catch(e){}});
-const saveTR=()=>{try{localStorage.setItem("mf-trades",JSON.stringify(TR))}catch(e){}};
-const note=t=>{$("msg").innerHTML=t?'<div class="note">'+t+'</div>':""};
-const H=()=>({apikey:C.anonKey,Authorization:"Bearer "+C.anonKey}),API=()=>(C.url||"").replace(/\/$/,"");
+let ALL=[],GONE=0,VIEW="flips",cat="All",QS="",SORT="score",KIND="sell",F={profit:false,fresh:false,saved:false,drops:false},ST=Object.assign(Object.create(null),readJson("mf-saved",{},isRecord)),
+  TR=readJson("mf-trades",[],Array.isArray).filter(t=>t&&typeof t.item==="string"&&String(t.buy??"").trim()!==""&&Number.isFinite(+t.buy)&&+t.buy>=0&&(t.sell==null||String(t.sell).trim()!==""&&Number.isFinite(+t.sell)&&+t.sell>=0)).map(t=>({...t,buy:+t.buy,sell:t.sell==null?null:+t.sell})),
+  PRIV={},PASS=readStored("mf-pass",""),DEMO=new URLSearchParams(location.search).has("demo");
+const LV=num(readStored("mf-visit",String(Date.now()-3*36e5)))||Date.now()-3*36e5;
+let ZONES={near:true,nearby:true,unknown:true,far:false},PLACE="",CFG={near_km:15,far_km:50,haggle_pct:5,fee_pct:3},SETT=null,
+  OF=Object.assign(Object.create(null),readJson("mf-offers",{},isRecord)),MAP=null,UNLOCK_MSG="",TRIED=false,LOAD_STATE="loading",LOAD_ERROR="",LOAD_BUSY=false,SEARCH_TIMER=0,TOAST_TIMER=0;
+const storedPass=readStored("mf-pass","")||(()=>{try{return sessionStorage.getItem("mf-pass-s")||""}catch(e){return""}})();
+if(storedPass)PASS=storedPass;
+document.addEventListener("visibilitychange",()=>{if(document.hidden)writeStored("mf-visit",String(Date.now()))});
+const saveTR=()=>writeStored("mf-trades",JSON.stringify(TR));
+const note=(text,duration=4200)=>{const box=$("msg");if(!box)return;clearTimeout(TOAST_TIMER);box.textContent="";if(!text)return;const el=document.createElement("div");el.className="note";el.textContent=String(text);box.appendChild(el);TOAST_TIMER=setTimeout(()=>{if(el.parentNode===box)box.textContent=""},duration)};
+const H=()=>({apikey:C.anonKey,Authorization:"Bearer "+C.anonKey});
+const API=()=>{try{const u=new URL(String(C.url||""));return u.protocol==="https:"&&!u.username&&!u.password&&!u.search&&!u.hash&&u.pathname.replace(/\/$/,"")===""?u.origin:""}catch(e){return""}};
 const sells=()=>ALL.filter(x=>x.intent!=="wanted"),wants=()=>ALL.filter(x=>x.intent==="wanted");
-const isNew=x=>+new Date(x.first_seen)>LV;
+const isNew=x=>(timestamp(x.first_seen)||0)>LV;
 const svg=(n,c)=>`<svg viewBox="0 0 24 24" class="${c||""}" aria-hidden="true">${IC[n]}</svg>`;
 const pin='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>';
 const clock='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
@@ -44,8 +53,27 @@ ${w?`<div class="strip"><div><small>Buyer's budget</small><b class="pr">${x.pric
 const cats=rows=>["All",...[...new Set(rows.map(x=>x.category||"Other"))]];
 function zoneRow(rows){const z={near:0,nearby:0,far:0,unknown:0};rows.forEach(x=>z[zoneOf(x)]++);return `<div class="row" data-role="zones" aria-label="Distance filter">${[["near","Near"],["nearby","Nearby"],["unknown","Location unknown"],["far","Far"]].map(([k,l])=>`<button class="btn" data-z="${k}" aria-pressed="${ZONES[k]}">${l} (${z[k]})</button>`).join("")}${PLACE?`<button class="btn" data-place="">${PLACE==="__none"?"No place":esc(PLACE)} ✕</button>`:""}</div>`}
 const chipRow=rows=>`<div class="row" data-role="cats">${cats(rows).map(c=>`<button class="btn" data-cat="${esc(c)}" aria-pressed="${c==cat}">${esc(c)}</button>`).join("")}</div>`+zoneRow(rows);
-function filtered(rows){return rows.filter(x=>(cat=="All"||(x.category||"Other")==cat)&&(x.title||"").toLowerCase().includes(QS)&&ZONES[zoneOf(x)]&&(!PLACE||(PLACE==="__none"?!x.place:x.place===PLACE))&&(!F.profit||x.net_profit>0)&&(!F.fresh||isNew(x))&&(!F.saved||ST[x.hash])&&(!F.drops||x.price_drop_pct>0))}
-const SORTS={score:x=>-x.score,net:x=>-(x.net_profit??-1e9),margin:x=>-(x.margin_pct??-1e9),demand:x=>-x.demand,dist:x=>x.distance_km==null?1e9:x.distance_km,new:x=>mins(x.first_seen),drop:x=>-(x.price_drop_pct||0)};
+function filtered(rows){return rows.filter(x=>(cat==="All"||(x.category||"Other")===cat)&&`${x.title||""} ${x.name||""} ${x.place||""} ${x.category||""}`.toLowerCase().includes(QS)&&!!ZONES[zoneOf(x)]&&(!PLACE||(PLACE==="__none"?!x.place:x.place===PLACE))&&(!F.profit||x.net_profit>0)&&(!F.fresh||isNew(x))&&(!F.saved||!!ST[x.hash])&&(!F.drops||x.price_drop_pct>0))}
+const SORTS={
+  score:x=>-(num(x.score)??-Infinity),net:x=>-(num(x.net_profit)??-Infinity),margin:x=>-(num(x.margin_pct)??-Infinity),
+  demand:x=>-(num(x.demand)??-Infinity),dist:x=>num(x.distance_km)??Infinity,
+  new:x=>mins(x.first_seen)??Infinity,drop:x=>-(num(x.price_drop_pct)??0),
+  newest:x=>-(timestamp(x.posted_at||x.first_seen)||0),
+  "price-asc":x=>num(x.price)??Infinity,"price-desc":x=>-(num(x.price)??-Infinity)
+};
+const sortRows=rows=>rows.sort((a,b)=>(SORTS[SORT]||SORTS.score)(a)-(SORTS[SORT]||SORTS.score)(b));
+const sortOptions=[["score","Best flip"],["net","Most profit"],["margin","Best return"],["demand","Highest demand"],["dist","Nearest"],["newest","Newest"],["price-asc","Price: low to high"],["price-desc","Price: high to low"],["drop","Biggest price drop"]];
+function marketControls(rows,includeStatus=false){
+  const items=filtered(rows),sorts=sortOptions.map(([v,l])=>`<option value="${v}"${v===SORT?" selected":""}>${l}</option>`).join("");
+  return `${chipRow(rows)}<div class="tools">${includeStatus?`<select id="status" aria-label="Filter by listing status"><option value="sell"${KIND==="sell"?" selected":""}>For sale</option><option value="wanted"${KIND==="wanted"?" selected":""}>Wanted</option><option value="all"${KIND==="all"?" selected":""}>All types</option></select>`:""}<input id="q" type="search" placeholder="Search title, model, place…" aria-label="Search listings" value="${esc(QS)}"><select id="sort" aria-label="Sort by">${sorts}</select></div>
+<div class="row">${[["profit","Profitable only"],["fresh","New since last visit ("+sells().filter(isNew).length+")"],["drops","Price drops"],["saved","Saved ("+Object.keys(ST).filter(h=>ST[h]).length+")"]].map(([k,l])=>`<button class="btn" type="button" data-f="${k}" aria-pressed="${!!F[k]}">${l}</button>`).join("")}<button class="btn" type="button" data-reset>Reset filters</button><button class="btn" type="button" data-refresh>Refresh listings</button></div>
+<p class="result-count" aria-live="polite">${items.length?`Showing ${Math.min(items.length,100)} of ${items.length} result${items.length===1?"":"s"}`:"0 results"}</p>`;
+}
+function clearFilters(){
+  cat="All";QS="";SORT="score";KIND="sell";F={profit:false,fresh:false,saved:false,drops:false};
+  ZONES={near:true,nearby:true,unknown:true,far:false};PLACE="";
+  render();note("Filters reset.");$("q")?.focus();
+}
 function products(){
   const g={};sells().filter(x=>ZONES[zoneOf(x)]).forEach(x=>{const k=x.name||x.title;(g[k]??={name:k,cat:x.category,rows:[],asks:0}).rows.push(x)});
   wants().forEach(w=>{if(g[w.name])g[w.name].asks++});
@@ -54,16 +82,14 @@ function products(){
 const prodRow=p=>`<div class="fl"><b>${esc(p.name)}</b><div><div class="bar"><i style="width:${p.demand}%"></i></div><small>demand ${p.demand}${p.days?" · sells in ~"+Math.round(p.days)+" d":""}${p.asks?" · "+p.asks+" buyer"+(p.asks>1?"s":"")+" asking":""}</small></div><small>${p.flips} flip${p.flips>1?"s":""} · avg ${peso(p.avgNet)}</small></div>`;
 
 function vFlips(){
-  const fl=sells().filter(x=>x.net_profit>0),best=fl.filter(x=>ZONES[zoneOf(x)]).reduce((m,x)=>Math.max(m,x.net_profit),0),L=filtered(fl).sort((a,b)=>SORTS.score(a)-SORTS.score(b)),pr=products().slice(0,5);
+  const fl=sells().filter(x=>x.net_profit>0),best=fl.filter(x=>ZONES[zoneOf(x)]).reduce((m,x)=>Math.max(m,x.net_profit),0),L=sortRows(filtered(fl)),pr=products().slice(0,5);
   return `<div class="tiles"><div class="tile"><span class="num">${best?peso(best):"-"}</span><small>best profit on one flip</small></div><div class="tile"><span class="num">${fl.filter(x=>ZONES[zoneOf(x)]).length}</span><small>flips worth doing</small></div><div class="tile"><span class="num">${wants().length}</span><small>buyers asking</small></div><div class="tile"><span class="num">${GONE}</span><small>sold or removed (48 h)</small></div></div>
 <h2>Top products to flip</h2><p class="hint">Ranked by profit per item, demand and open buyer requests.</p>${pr.length?`<div class="panel">${pr.map(prodRow).join("")}</div>`:'<div class="empty">Nothing profitable yet. Run a scan, or open this page with ?demo to preview.</div>'}
-<h2>Best flips right now</h2><p class="hint">Buy from the seller, sell to the buyer or at the market price. Profit is after 8% fees and travel.</p>${chipRow(fl)}<div class="list">${L.length?L.slice(0,40).map(card).join(""):'<div class="empty">No flips match.</div>'}</div>`}
+<h2>Best flips right now</h2><p class="hint">Buy from the seller, sell to the buyer or at the market price. Profit is after fees and travel.</p>${marketControls(fl)}<div class="list">${L.length?L.slice(0,100).map(card).join(""):'<div class="empty">No flips match. Adjust or reset your filters.</div>'}</div>`}
 function vBuy(){
-  const L=filtered(sells()).sort((a,b)=>SORTS[SORT](a)-SORTS[SORT](b));
-  return `<h2>Buy</h2><p class="hint">Every listing and group post for sale near you.</p>${chipRow(sells())}
-<div class="tools"><input id="q" type="search" placeholder="Search items" aria-label="Search items" value="${esc(QS)}"><select id="sort" aria-label="Sort by">${[["score","Best flip"],["net","Most profit"],["margin","Best return"],["demand","Highest demand"],["dist","Nearest"],["new","Newest"],["drop","Biggest price drop"]].map(o=>`<option value="${o[0]}"${o[0]==SORT?" selected":""}>${o[1]}</option>`).join("")}</select></div>
-<div class="row">${[["profit","Profitable only"],["fresh","New since last visit ("+sells().filter(isNew).length+")"],["drops","Price drops"],["saved","Saved"]].map(o=>`<button class="btn" data-f="${o[0]}" aria-pressed="${F[o[0]]}">${o[1]}</button>`).join("")}</div>
-<div class="list">${L.length?L.slice(0,100).map((x,i)=>card(x,i)).join(""):'<div class="empty">'+(ALL.length?"No items match these filters.":"Connected, but no listings are saved yet. Run the scanner, then refresh.")+'</div>'}</div>`}
+  const rows=KIND==="wanted"?wants():KIND==="all"?ALL:sells(),L=sortRows(filtered(rows));
+  return `<h2>Buy</h2><p class="hint">${KIND==="wanted"?'People looking to buy near you.':KIND==="all"?'For-sale listings and wanted posts near you.':'Every listing and group post for sale near you.'}</p>${marketControls(rows,true)}
+<div class="list">${L.length?L.slice(0,100).map((x,i)=>card(x,i)).join(""):LOAD_STATE==="ready"?(ALL.length?'<div class="empty">No items match. Adjust or reset your filters.</div>':'<div class="empty">No listings yet. Run a scan, then refresh.</div>'):""}</div>`}
 const sim=(a,b)=>{const A=new Set(String(a).toLowerCase().split(/\W+/).filter(Boolean)),B=new Set(String(b).toLowerCase().split(/\W+/).filter(Boolean));const i=[...A].filter(t=>B.has(t)).length;return i/(A.size+B.size-i||1)};
 const med=a=>{const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length?(s.length%2?s[m]:(s[m-1]+s[m])/2):null};
 function vSell(){
@@ -123,19 +149,55 @@ function initMap(rows){
   pts.forEach(p=>{const m=L.circleMarker([p.lat,p.lng],{radius:7,color:"#fff",weight:2,fillColor:col[zoneOf(p)],fillOpacity:.9}).addTo(MAP);m.bindTooltip(esc(String(p.title).slice(0,50))+" "+peso(p.price));m.on("click",()=>openSheet(p.hash));bounds.push([p.lat,p.lng])});
   if(bounds.length>1)MAP.fitBounds(bounds,{padding:[24,24],maxZoom:13});
 }
+function loadingView(){return `<p class="hint" role="status">Loading listings…</p><div class="list" aria-hidden="true">${[1,2,3,4].map(()=>'<div class="skeleton"></div>').join("")}</div>`}
+function errorView(){return `<div class="empty"><h2>Listings could not be loaded</h2><p>${esc(LOAD_ERROR||"Check your connection and dashboard configuration, then try again.")}</p><button class="btn pri" id="retryBtn" type="button">Try again</button></div>`}
+const URL_KEYS=["view","q","category","sort","status","saved","profit","fresh","drops","zone","place","item"];
+function restoreUrlState(){
+  const p=new URLSearchParams(location.search),views=new Set(NAV.map(([v])=>v));
+  VIEW=views.has(p.get("view"))?p.get("view"):"flips";
+  QS=(p.get("q")||"").slice(0,200).trim().toLowerCase();
+  cat=(p.get("category")||"All").slice(0,60)||"All";
+  SORT=SORTS[p.get("sort")]?p.get("sort"):"score";
+  KIND=["sell","wanted","all"].includes(p.get("status"))?p.get("status"):"sell";
+  F={profit:p.get("profit")==="1",fresh:p.get("fresh")==="1",saved:p.get("saved")==="1",drops:p.get("drops")==="1"};
+  ZONES={near:false,nearby:false,unknown:false,far:false};
+  if(p.has("zone")){for(const z of (p.get("zone")||"").split(","))if(Object.prototype.hasOwnProperty.call(ZONES,z))ZONES[z]=true}
+  else ZONES={near:true,nearby:true,unknown:true,far:false};
+  PLACE=(p.get("place")||"").slice(0,100);
+  PENDING_ITEM=/^[A-Za-z0-9_-]{1,100}$/.test(p.get("item")||"")?p.get("item"):"";
+}
+function syncUrl(){
+  const url=new URL(location.href),p=url.searchParams;
+  for(const key of URL_KEYS)p.delete(key);
+  if(VIEW!=="flips")p.set("view",VIEW);
+  if(QS)p.set("q",QS);
+  if(cat!=="All")p.set("category",cat);
+  if(SORT!=="score")p.set("sort",SORT);
+  if(KIND!=="sell")p.set("status",KIND);
+  for(const k of ["saved","profit","fresh","drops"])if(F[k])p.set(k,"1");
+  const zone=Object.keys(ZONES).filter(k=>ZONES[k]);
+  if(zone.join(",")!=="near,nearby,unknown")p.set("zone",zone.join(","));
+  if(PLACE)p.set("place",PLACE);
+  const item=CUR&&CUR.hash?CUR.hash:PENDING_ITEM;if(item)p.set("item",item);
+  history.replaceState(history.state,"",url.pathname+(p.toString()?"?"+p.toString():"")+url.hash);
+}
 function render(){
-  const lm=ALL.reduce((m,x)=>Math.max(m,+new Date(x.last_seen)),0),m=lm?Math.round((Date.now()-lm)/6e4):null;
-  $("upd").textContent=DEMO?"Demo data, not your real listings":m==null?(C.url?"No listings yet":"Not connected"):"Last scan "+(m<60?m+" min":Math.floor(m/60)+" h")+" ago";
+  const main=$("main"),nav=$("nav");if(!main||!nav)return;
+  const lm=ALL.reduce((m,x)=>Math.max(m,timestamp(x.last_seen)||0),0),m=lm?Math.round((Date.now()-lm)/6e4):null;
+  const updated=$("upd");if(updated)updated.textContent=DEMO?"Demo data, not your real listings":LOAD_STATE==="loading"&&ALL.length===0?"Loading listings…":m==null?(C.url?"No listings yet":"Not connected"):"Last scan "+(m<60?m+" min":Math.floor(m/60)+" h")+" ago";
   if(!DEMO&&m!=null&&m>180)note("The scanner has not saved anything for over 3 hours. Check the Actions tab on GitHub.");
   try{const nb=sells().filter(isNew).length;navigator.setAppBadge&&navigator.setAppBadge(nb)}catch(e){}
-  $("nav").innerHTML=NAV.map(n=>`<button data-v="${n[0]}"${n[0]==VIEW?' aria-current="page"':""}>${svg(n[0])}<span>${n[1]}</span></button>`).join("");
-  $("main").innerHTML={flips:vFlips,buy:vBuy,sell:vSell,places:vPlaces,profit:vProfit,settings:vSettings}[VIEW]();
+  const savedCount=Object.keys(ST).filter(h=>ST[h]).length;
+  nav.innerHTML=NAV.map(n=>`<button type="button" data-v="${n[0]}"${n[0]===VIEW?' aria-current="page"':""}>${svg(n[0])}<span>${n[1]}${n[0]==="buy"&&savedCount?`<span class="badge" aria-label="${savedCount} saved">${savedCount}</span>`:""}</span></button>`).join("");
+  main.setAttribute("aria-busy",String(LOAD_STATE==="loading"));
+  main.innerHTML=LOAD_STATE==="loading"&&ALL.length===0?loadingView():LOAD_STATE==="error"&&ALL.length===0?errorView():({flips:vFlips,buy:vBuy,sell:vSell,places:vPlaces,profit:vProfit,settings:vSettings}[VIEW]||vFlips)();
   if(VIEW=="places")initMap(ALL.filter(x=>ZONES[zoneOf(x)]));
   if(VIEW=="settings"&&!SETT&&PASS&&!TRIED){TRIED=true;unlock(PASS,false,true)}
+  syncUrl();
 }
 // ---------- preview sheet ----------
-let CUR=null,LASTF=null;
-async function rpc(name,body){const r=await fetch(API()+"/rest/v1/rpc/"+name,{method:"POST",headers:{...H(),"content-type":"application/json"},body:JSON.stringify(body||{})});if(!r.ok)throw new Error("HTTP "+r.status+(r.status==404?" (run migration-4.sql in Supabase)":""));return r.json()}
+let CUR=null,LASTF=null,PENDING_ITEM="";
+async function rpc(name,body){const r=await fetch(API()+"/rest/v1/rpc/"+name,{method:"POST",headers:{...H(),"content-type":"application/json"},body:JSON.stringify(body||{}),signal:AbortSignal.timeout(20000)});if(!r.ok)throw new Error("HTTP "+r.status+(r.status==404?" (run migration-4.sql in Supabase)":""));return r.json()}
 const DEMO_PRIV=h=>({seller_name:h.startsWith("w")?"Demo Buyer":"Demo Seller",seller_url:"",seller_rating:4.8,seller_reviews:23,seller_tenure:3,seller_score:88,meetup:"SM Clark entrance",description:h.startsWith("w")?"WTB Nintendo Switch OLED, budget 14k, Mabalacat area. Cash ready, can meet today.":"Barely used, complete with box and charger. Selling because I upgraded. Meetup only."});
 async function getPrivateMany(hs){
   if(DEMO){hs.forEach(h=>PRIV[h]=PRIV[h]||DEMO_PRIV(h));return PRIV}
@@ -145,13 +207,17 @@ async function getPrivateMany(hs){
   return PRIV}
 async function getHistory(h){
   if(DEMO)return [3100,3000,2900,2700];
-  try{const r=await fetch(API()+"/rest/v1/price_history?select=price,seen_at&order=seen_at.asc&hash=eq."+encodeURIComponent(h),{headers:H()});return r.ok?(await r.json()).map(p=>+p.price):[]}catch(e){return[]}}
+  const r=await fetch(API()+"/rest/v1/price_history?select=price,seen_at&order=seen_at.asc&hash=eq."+encodeURIComponent(h),{headers:H(),signal:AbortSignal.timeout(15000)});
+  if(!r.ok)throw new Error("HTTP "+r.status);
+  const rows=await r.json();if(!Array.isArray(rows))throw new Error("Unexpected price history response");
+  return rows.map(p=>num(p.price)).filter(v=>v!=null)
+}
 const offerText=x=>`Hi! Is the ${(x.name||x.title).slice(0,60)} still available?${x.issues&&x.issues.length?" I noticed "+x.issues[0]+", so":""} Would you accept ${peso(x.offer_price||x.price)}? I can meet ${x.place||x.area||x.location_text?"around "+(x.place||x.area||x.location_text):"anywhere convenient"} and pay cash. Salamat po!`;
 function spark(a){if(a.length<2)return"";const mn=Math.min(...a),mx=Math.max(...a),w=300,h=46,pts=a.map((v,i)=>`${(i/(a.length-1)*w).toFixed(1)},${(h-4-(mx==mn?.5:(v-mn)/(mx-mn))*(h-8)).toFixed(1)}`).join(" ");return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="Price history from ${peso(a[0])} to ${peso(a[a.length-1])}"><polyline points="${pts}"/></svg>`}
 const kv=rows=>{const r=rows.filter(a=>a[1]!=null&&a[1]!==""&&a[1]!==false);return r.length?`<div class="kv">${r.map(a=>`<span>${esc(a[0])}</span><b>${esc(a[1])}</b>`).join("")}</div>`:""};
 const PREC={exact:"Exact coordinates from the listing",town:"Town centre",guess:"Approximate: town name matched",geocoded:"Looked up from the place name",none:"Unknown"};
 const OFFER_STATES=["Not contacted","Messaged","Replied","Negotiating","Bought","Dropped"];
-function setOffer(h,patch){OF[h]={status:"Not contacted",...(OF[h]||{}),...patch,at:new Date().toISOString()};try{localStorage.setItem("mf-offers",JSON.stringify(OF))}catch(e){}}
+function setOffer(h,patch){OF[h]={status:"Not contacted",...(OF[h]||{}),...patch,at:new Date().toISOString()};return writeStored("mf-offers",JSON.stringify(OF))}
 function sellerHtml(p){const trust=p.seller_score!=null?` <span class="trust chip ${p.seller_score>=75?"up":p.seller_score>=50?"warn":"bad"}">Trust ${p.seller_score}</span>`:"";
   const nm=safeUrl(p.seller_url)?`<a href="${esc(safeUrl(p.seller_url))}" target="_blank" rel="noopener noreferrer">${esc(p.seller_name||"Profile")}</a>`:esc(p.seller_name||"Unknown");
   return `<div><b>${nm}</b>${trust}</div>`+kv([["Rating",p.seller_rating!=null?p.seller_rating+" ("+(p.seller_reviews||0)+" reviews)":""],["On the platform",p.seller_tenure!=null?p.seller_tenure+" years":""],["Meet-up spot",p.meetup]])}
@@ -161,7 +227,8 @@ function sheetHtml(x){
   const photo=(x.defects||[]).length||(x.inclusions||[]).length||x.case_note||x.photo_notes||x.mismatch;
   const buyerRows=(x.matches||[]).map(m=>w?`<div class="ag"><div><b>${esc(m.title)}</b><span>${peso(m.price)}, you would net ${m.net==null?"?":peso(m.net)}</span></div><button class="btn" data-open="${esc(m.hash)}">Preview</button></div>`
     :`<div class="ag"><div><b>${m.budget?"Budget "+peso(m.budget):"Budget not stated"}</b><span>${esc(m.area||"area not stated")}${m.at?", "+esc(ago(m.at)):""}</span>${m.hash?`<span class="bi" data-bh="${esc(m.hash)}"></span>`:""}</div>${safeUrl(m.url)?`<a class="btn" href="${esc(safeUrl(m.url))}" target="_blank" rel="noopener noreferrer">Open post</a>`:""}</div>`).join("");
-  return `<button class="btn x" data-act="close">Close</button><h3 style="margin-top:2px">${esc(x.title)}</h3><div>${tags(x)}${x.condition&&x.condition!=="unknown"?`<span class="chip">${esc(x.condition)}</span>`:""}${x.negotiable?'<span class="chip">Negotiable</span>':""}</div>
+  return `<button class="btn x" type="button" data-act="close" aria-label="Close listing details">Close</button><h3 id="detailTitle" style="margin-top:2px">${esc(x.title)}</h3><div>${tags(x)}${x.condition&&x.condition!=="unknown"?`<span class="chip">${esc(x.condition)}</span>`:""}${x.negotiable?'<span class="chip">Negotiable</span>':""}</div>
+<div class="row"><button class="btn" type="button" data-act="copyinfo" data-h="${esc(x.hash)}">Copy listing info</button><button class="btn" type="button" data-act="copylink" data-h="${esc(x.hash)}">Copy detail link</button>${navigator.share?`<button class="btn" type="button" data-act="share" data-h="${esc(x.hash)}">Share</button>`:""}</div>
 <div class="gal"><div class="main" id="gmain">${imgs[0]?`<img class="big" src="${esc(imgs[0])}" alt="" referrerpolicy="no-referrer" data-rm="">`:EMO[x.category]||"📦"}</div>${imgs.length>1?`<div class="thumbs">${imgs.map((s,i)=>`<img src="${esc(s)}" alt="Photo ${i+1}" data-big="${esc(s)}" referrerpolicy="no-referrer"${i?"":' aria-current="true"'}>`).join("")}</div>`:""}</div>
 ${x.price_note?`<div class="note">Price corrected. ${esc(x.price_note)}.</div>`:""}${x.summary?`<p>${esc(x.summary)}</p>`:""}
 ${w?`<h3>Buyer's request</h3>${kv([["Budget",x.price?peso(x.price):"not stated"],["Area",x.place||x.area||x.location_text||"not stated"],["Posted",ago(x.posted_at||x.first_seen)]])}<div id="privBox" class="hint">Loading…</div>`
@@ -176,7 +243,7 @@ ${(x.specs||[]).length||(x.issues||[]).length?`<h3>Specs and issues</h3><div>${(
 <h3>Description</h3><div id="descBox" class="hint">Loading…</div>
 <h3>Price history</h3><div id="histBox" class="hint">Loading…</div>
 ${w?`<div class="row" style="margin-top:8px">${u?`<a class="btn pri" href="${esc(u)}" target="_blank" rel="noopener noreferrer">Open post</a>`:""}</div>`
-:`<h3>Message the seller</h3><textarea class="msg" id="offerTxt" readonly aria-label="Offer message">${esc(offerText(x))}</textarea><div class="row" style="margin-top:8px"><button class="btn pri" data-act="copyopen" data-h="${esc(x.hash)}">Copy and open listing</button><button class="btn" data-act="copy">Copy message</button>${navigator.share?`<button class="btn" data-act="share" data-h="${esc(x.hash)}">Share</button>`:""}<button class="btn" data-act="bought" data-h="${esc(x.hash)}">Bought</button></div>
+:`<h3>Message the seller</h3><textarea class="msg" id="offerTxt" readonly aria-label="Offer message">${esc(offerText(x))}</textarea><div class="row" style="margin-top:8px"><button class="btn pri" type="button" data-act="copyopen" data-h="${esc(x.hash)}">Copy and open listing</button><button class="btn" type="button" data-act="copy">Copy message</button><button class="btn" type="button" data-act="bought" data-h="${esc(x.hash)}">Bought</button></div>
 <div class="tr"><label for="ofSel" style="margin:0">Where this deal stands</label><select id="ofSel" data-of="${esc(x.hash)}">${OFFER_STATES.map(s=>`<option${s==o.status?" selected":""}>${s}</option>`).join("")}</select><input data-ofn="${esc(x.hash)}" placeholder="Notes, for example seller replied, meet Saturday" aria-label="Notes" value="${esc(o.note||"")}"></div>`}`}
 function fillPrivate(x,P){
   const box=$("privBox"),db=$("descBox");
@@ -187,40 +254,65 @@ function fillPrivate(x,P){
   if(p&&p.meetup&&$("meetBox"))$("meetBox").innerHTML=kv([["Meet-up spot",p.meetup]]);
   document.querySelectorAll("[data-bh]").forEach(el=>{const b=P[el.dataset.bh];el.innerHTML=b?`${esc(b.seller_name||"Unknown")}${b.seller_score!=null?`, trust ${b.seller_score}`:""}${b.description?`<details><summary>Their post</summary><p style="white-space:pre-wrap">${esc(b.description)}</p></details>`:""}`:""})}
 async function openSheet(h){
-  const x=ALL.find(y=>y.hash==h);if(!x)return;LASTF=document.activeElement;CUR=x;
-  $("sheet").innerHTML=sheetHtml(x);$("sheet").hidden=false;$("veil").hidden=false;$("sheet").scrollTop=0;document.body.style.overflow="hidden";$("sheet").setAttribute("tabindex","-1");$("sheet").focus();
+  const x=ALL.find(y=>y.hash===h),sheet=$("sheet"),veil=$("veil");if(!x||!sheet||!veil)return;LASTF=document.activeElement;CUR=x;PENDING_ITEM="";
+  sheet.innerHTML=sheetHtml(x);sheet.setAttribute("aria-labelledby","detailTitle");sheet.hidden=false;veil.hidden=false;sheet.scrollTop=0;document.body.style.overflow="hidden";sheet.focus();syncUrl();
   const P=await getPrivateMany([x.hash,...(x.intent==="wanted"?[]:(x.matches||[]).map(m=>m.hash).filter(Boolean))]);if(CUR!==x)return;fillPrivate(x,P);
-  const hs=await getHistory(h);if(CUR!==x)return;$("histBox").innerHTML=hs.length>1?spark(hs)+`<div class="hint">${peso(hs[0])} to ${peso(hs[hs.length-1])} over ${hs.length} scans</div>`:"No price changes recorded yet."}
-function closeSheet(){CUR=null;$("sheet").hidden=true;$("veil").hidden=true;document.body.style.overflow="";if(LASTF&&LASTF.focus&&document.contains(LASTF))LASTF.focus();LASTF=null}
-function addTrade(item,cat,buy){TR.push({id:Date.now()+Math.floor(Math.random()*999),item,cat:cat||"Other",buy,boughtAt:new Date().toISOString(),sell:null});saveTR()}
+  try{const hs=await getHistory(h);if(CUR!==x)return;const history=$("histBox");if(history)history.innerHTML=hs.length>1?spark(hs)+`<div class="hint">${peso(hs[0])} to ${peso(hs[hs.length-1])} over ${hs.length} scans</div>`:"No price changes recorded yet."}
+  catch(e){if(CUR===x){const history=$("histBox");if(history)history.textContent="Price history is unavailable.";note("Could not load price history: "+e.message)}}
+}
+function closeSheet(){CUR=null;const sheet=$("sheet"),veil=$("veil");if(sheet)sheet.hidden=true;if(veil)veil.hidden=true;document.body.style.overflow="";if(LASTF&&LASTF.focus&&document.contains(LASTF))LASTF.focus();LASTF=null;syncUrl()}
+function detailUrl(hash){const u=new URL(location.href);u.searchParams.set("item",hash);return u.href}
+async function copyText(text){
+  try{if(navigator.clipboard&&navigator.clipboard.writeText){await navigator.clipboard.writeText(text);return true}}catch(e){}
+  const area=document.createElement("textarea");area.value=text;area.setAttribute("readonly","");area.style.position="fixed";area.style.opacity="0";document.body.appendChild(area);area.select();
+  let copied=false;try{copied=!!document.execCommand("copy")}catch(e){}area.remove();return copied
+}
+function addTrade(item,cat,buy){TR.push({id:Date.now()+Math.floor(Math.random()*999),item,cat:cat||"Other",buy,boughtAt:new Date().toISOString(),sell:null});return saveTR()}
 // ---------- events ----------
 document.addEventListener("click",async e=>{
-  const t=e.target,act=t.closest("[data-act]");
+  const t=e.target instanceof Element?e.target:null;if(!t)return;const act=t.closest("[data-act]");
   if(act){const a=act.dataset.act,h=act.dataset.h;
     if(a=="close")closeSheet();
-    if(a=="save"){ST[h]=!ST[h];try{localStorage.setItem("mf-saved",JSON.stringify(ST))}catch(x){}render()}
-    if(a=="copy"){const tx=$("offerTxt").value;try{await navigator.clipboard.writeText(tx)}catch(x){$("offerTxt").select();document.execCommand&&document.execCommand("copy")}act.textContent="Copied"}
-    if(a=="bought"){const x=ALL.find(y=>y.hash==h),n=parseFloat(prompt("How much did you pay (₱)?",x.price));if(n>0){addTrade(x.title,x.category,n);act.textContent="Added to Profit"}}
+    if(a=="save"){ST[h]=!ST[h];if(writeStored("mf-saved",JSON.stringify(ST))){note(ST[h]?"Saved item.":"Removed from saved items.");render()}else{ST[h]=!ST[h];note("Could not save this item. Check browser storage settings.")}}
+    if(a=="copy"){const field=$("offerTxt"),ok=field&&await copyText(field.value);note(ok?"Offer message copied.":"Could not copy the offer message.");if(ok)act.textContent="Copied"}
+    if(a=="copylink"){const ok=await copyText(detailUrl(h));note(ok?"Shareable listing link copied.":"Could not copy the listing link.")}
+    if(a=="copyinfo"){const x=ALL.find(y=>y.hash===h);if(x){const info=[x.title,peso(x.price),x.place||x.area||x.location_text||"",safeUrl(x.url)].filter(Boolean).join("\n");note(await copyText(info)?"Listing details copied.":"Could not copy listing details.")}}
+      if(a=="bought"){const x=ALL.find(y=>y.hash===h),n=parseFloat(prompt("How much did you pay (₱)?",x&&x.price));if(x&&Number.isFinite(n)&&n>0){note(addTrade(x.title,x.category,n)?"Added to your profit tracker.":"Added for this session, but browser storage is unavailable.");act.textContent="Added to Profit"}}
     return}
-  const nb=t.closest("#nav [data-v]");if(nb){VIEW=nb.dataset.v;cat="All";QS="";PLACE="";F={profit:false,fresh:false,saved:false,drops:false};closeSheet();render();scrollTo(0,0);return}
-  const big=t.closest("[data-big]");if(big){$("gmain").innerHTML=`<img class="big" src="${esc(big.dataset.big)}" alt="" referrerpolicy="no-referrer">`;document.querySelectorAll(".thumbs img").forEach(i=>i.setAttribute("aria-current",i==big));return}
+  const nb=t.closest("#nav [data-v]");if(nb){VIEW=nb.dataset.v;cat="All";QS="";KIND="sell";PLACE="";F={profit:false,fresh:false,saved:false,drops:false};closeSheet();render();scrollTo(0,0);return}
+  const big=t.closest("[data-big]");if(big){const main=$("gmain");if(main)main.innerHTML=`<img class="big" src="${esc(big.dataset.big)}" alt="" referrerpolicy="no-referrer">`;document.querySelectorAll(".thumbs img").forEach(i=>i.setAttribute("aria-current",String(i===big)));return}
   const cb=t.closest("[data-cat]");if(cb){cat=cb.dataset.cat;render();return}
   const fb=t.closest("[data-f]");if(fb){F[fb.dataset.f]=!F[fb.dataset.f];render();return}
+  if(t.closest("[data-reset]")){clearFilters();return}
+  if(t.closest("[data-refresh]")){load(true);return}
   const op=t.closest("[data-open]");if(op&&!t.closest("a")){openSheet(op.dataset.open);return}
   if(t.id=="veil"){closeSheet();return}
   const sold=t.dataset.sold,del=t.dataset.del;
-  if(sold){const r=TR.find(x=>x.id==sold),p=parseFloat(prompt("Sold for (₱)?"));if(r&&p>=0){r.sell=p;r.soldAt=new Date().toISOString();saveTR();render()}return}
-  if(del){if(confirm("Delete this item?")){TR=TR.filter(x=>x.id!=del);saveTR();render()}return}
-  if(t.id=="tAdd"){const item=$("tItem").value.trim(),buy=parseFloat($("tBuy").value);if(!item||!(buy>0)){note("Enter the item and what you paid.");return}addTrade(item,$("tCat").value,buy);note("");render();return}
-  if(t.id=="tCsv"){const q=v=>'"'+String(v??"").replace(/"/g,'""')+'"';const rows=[["item","category","paid","sold_for","profit","bought_at","sold_at"],...TR.map(r=>[r.item,r.cat,r.buy,r.sell??"",r.sell==null?"":r.sell-r.buy,r.boughtAt||"",r.soldAt||""])];const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([rows.map(r=>r.map(q).join(",")).join("\n")],{type:"text/csv"}));a.download="market-flow-profit.csv";a.click();return}
+  if(sold){const r=TR.find(x=>x.id==sold),value=prompt("Sold for (₱)?"),p=value===null?NaN:Number(value);if(r&&Number.isFinite(p)&&p>=0){r.sell=p;r.soldAt=new Date().toISOString();note(saveTR()?"Sale recorded.":"Sale recorded for this session, but browser storage is unavailable.");render()}return}
+  if(del){if(confirm("Delete this item?")){TR=TR.filter(x=>x.id!=del);note(saveTR()?"Item deleted.":"Deleted for this session, but browser storage is unavailable.");render()}return}
+  if(t.id=="retryBtn"){load();return}
+  if(t.id=="tAdd"){const item=$("tItem").value.trim(),buy=parseFloat($("tBuy").value);if(!item||!Number.isFinite(buy)||!(buy>0)){note("Enter the item and a valid amount paid.");return}note(addTrade(item,$("tCat").value,buy)?"Item added to your profit tracker.":"Added for this session, but browser storage is unavailable.");render();return}
+  if(t.id=="tCsv"){const q=v=>{const s=String(v??""),safe=typeof v==="string"&&/^[\s]*[=+\-@]/.test(s)?"'"+s:s;return'"'+safe.replace(/"/g,'""')+'"'};const rows=[["item","category","paid","sold_for","profit","bought_at","sold_at"],...TR.map(r=>[r.item,r.cat,r.buy,r.sell??"",r.sell==null?"":r.sell-r.buy,r.boughtAt||"",r.soldAt||""])];const a=document.createElement("a"),href=URL.createObjectURL(new Blob([rows.map(r=>r.map(q).join(",")).join("\n")],{type:"text/csv"}));a.href=href;a.download="market-flow-profit.csv";a.click();setTimeout(()=>URL.revokeObjectURL(href),0);return}
   if(t.id=="sSave"){saveSettings();return}
   if(t.id=="scanBtn"){scanNow(t);return}
 });
-document.addEventListener("input",e=>{if(e.target.id=="q"){QS=e.target.value.toLowerCase();const p=e.target.selectionStart;render();const q=$("q");q.focus();q.setSelectionRange(p,p)}});
-document.addEventListener("change",e=>{if(e.target.id=="sort"){SORT=e.target.value;render()}});
-document.addEventListener("keydown",e=>{if(e.key=="Escape")closeSheet()});
+document.addEventListener("input",e=>{if(e.target.id==="q"){QS=e.target.value.trim().toLowerCase();const pos=e.target.selectionStart;clearTimeout(SEARCH_TIMER);SEARCH_TIMER=setTimeout(()=>{render();const q=$("q");if(q){q.focus();q.setSelectionRange(pos,pos)}},180)}});
+document.addEventListener("change",e=>{
+  if(e.target.id==="sort"&&SORTS[e.target.value]){SORT=e.target.value;render()}
+  if(e.target.id==="status"&&["sell","wanted","all"].includes(e.target.value)){KIND=e.target.value;cat="All";render()}
+});
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape"&&CUR){closeSheet();return}
+  if(e.key!=="Tab"||!CUR)return;
+  const sheet=$("sheet"),focusable=sheet?[...sheet.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')].filter(el=>!el.hidden):[];
+  if(!focusable.length){e.preventDefault();sheet&&sheet.focus();return}
+  const first=focusable[0],last=focusable[focusable.length-1];
+  if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}
+  else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}
+});
 // ---------- settings (locked behind the passcode) ----------
-const pickCfg=s=>({near_km:+s.near_km||15,far_km:+s.far_km||50,haggle_pct:s.haggle_pct==null?5:+s.haggle_pct,fee_pct:s.fee_pct==null?3:+s.fee_pct});
+const bounded=(value,fallback,min,max)=>{const n=num(value);return n!=null&&n>=min&&n<=max?n:fallback};
+const pickCfg=s=>({near_km:bounded(s.near_km,15,1,500),far_km:bounded(s.far_km,50,1,2000),haggle_pct:bounded(s.haggle_pct,5,0,40),fee_pct:bounded(s.fee_pct,3,0,40)});
 async function unlock(p,remember,silent){
   if(DEMO){SETT={settings:{categories:["Gaming","Phones"],watch:[],groups:[],near_km:15,far_km:50,haggle_pct:5,fee_pct:3},home:{lat:15.2147,lng:120.6586,name:"Magalang"},groups:DEMO_GROUPS};PASS="demo";render();return}
   try{
@@ -231,35 +323,56 @@ async function unlock(p,remember,silent){
   render()}
 function lockNow(){SETT=null;PASS="";PRIV={};TRIED=true;try{sessionStorage.removeItem("mf-pass-s");localStorage.removeItem("mf-pass")}catch(e){}render()}
 async function saveSettings(){
-  const n=id=>{const v=parseFloat($(id).value);return Number.isFinite(v)?v:null},split=(v,re)=>v.split(re).map(s=>s.trim()).filter(Boolean);
-  const p={watch:split($("sWatch").value,","),categories:[...document.querySelectorAll("#sCats input:checked")].map(i=>i.value),groups:split($("sGroups").value,/[\n,]/),min_margin:n("sMargin"),min_net:n("sNet"),max_price:n("sPrice"),max_km:n("sKm"),near_km:n("sNear"),far_km:n("sFar"),haggle_pct:n("sHaggle"),fee_pct:n("sFee")};
+  const n=id=>{const v=$(id).value.trim();return v===""?null:Number(v)},split=(v,re)=>v.split(re).map(s=>s.trim()).filter(Boolean);
+  const watch=split($("sWatch").value,","),categories=[...document.querySelectorAll("#sCats input:checked")].map(i=>i.value);
+  const rawGroups=split($("sGroups").value,/[\n,]/),groups=[];
+  for(const value of rawGroups){
+    try{const u=new URL(value);if(u.protocol!=="https:"||!["facebook.com","www.facebook.com"].includes(u.hostname.toLowerCase())||!/^\/groups\/[A-Za-z0-9._-]+\/?$/.test(u.pathname))throw new Error();groups.push("https://www.facebook.com"+u.pathname.replace(/\/$/,""))}
+    catch(e){note("Each group must be a public Facebook group link, such as https://www.facebook.com/groups/name.");return}
+  }
+  const p={watch,categories,groups,min_margin:n("sMargin"),min_net:n("sNet"),max_price:n("sPrice"),max_km:n("sKm"),near_km:n("sNear"),far_km:n("sFar"),haggle_pct:n("sHaggle"),fee_pct:n("sFee")};
+  if(watch.length>40||watch.some(q=>q.length>100)||groups.length>20||categories.some(c=>!CATLIST.includes(c))){note("Reduce custom searches to 40 and groups to 20; each search must be under 100 characters.");return}
+  const numeric=Object.values(p).filter(v=>typeof v==="number");
+  if(numeric.some(v=>!Number.isFinite(v)||v<0)||p.near_km!=null&&(p.near_km<1||p.near_km>500)||p.far_km!=null&&(p.far_km<1||p.far_km>2000)||
+    p.haggle_pct!=null&&p.haggle_pct>40||p.fee_pct!=null&&p.fee_pct>40||p.max_km!=null&&p.max_km>20000){
+    note("Check the numeric settings: distances, prices and limits must be non-negative; near/far and fee values must be within their allowed ranges.");return
+  }
+  if(p.near_km!=null&&p.far_km!=null&&p.far_km<p.near_km){note("The nearby distance must be at least as large as the near distance.");return}
   if(DEMO){note("Demo mode: nothing is saved.");return}
-  try{const r=await rpc("mf_save_settings",{p_pass:PASS,p});if(!r.ok)throw new Error(r.error||"Not saved");SETT.settings={...SETT.settings,...p};CFG=pickCfg(SETT.settings);render();note("Settings saved. They apply on the next scan.")}catch(e){note("Could not save: "+esc(e.message))}}
+  try{const r=await rpc("mf_save_settings",{p_pass:PASS,p});if(!r.ok)throw new Error(r.error||"Not saved");SETT.settings={...SETT.settings,...p};CFG=pickCfg(SETT.settings);render();note("Settings saved. They apply on the next scan.")}catch(e){note("Could not save: "+e.message)}}
 async function setGroup(url,status){
   if(DEMO){const g=DEMO_GROUPS.find(x=>x.url==url);if(g)g.status=status;render();return}
-  try{const r=await rpc("mf_set_group",{p_pass:PASS,p_url:url,p_status:status});if(!r.ok)throw new Error(r.error||"Not saved");await unlock(PASS)}catch(e){note("Could not update the group: "+esc(e.message))}}
+  try{const r=await rpc("mf_set_group",{p_pass:PASS,p_url:url,p_status:status});if(!r.ok)throw new Error(r.error||"Not saved");await unlock(PASS)}catch(e){note("Could not update the group: "+e.message)}}
 async function saveHome(){
-  const la=parseFloat($("hLat").value),lo=parseFloat($("hLng").value);
-  if(!Number.isFinite(la)||!Number.isFinite(lo)){note("Enter a latitude and longitude, or use your current location.");return}
+  const lat=$("hLat").value.trim(),lng=$("hLng").value.trim(),la=Number(lat),lo=Number(lng);
+  if(!lat||!lng||!Number.isFinite(la)||!Number.isFinite(lo)||la < -90||la>90||lo < -180||lo>180){note("Enter valid coordinates (latitude -90 to 90, longitude -180 to 180), or use your current location.");return}
   if(DEMO){note("Demo mode: nothing is saved.");return}
-  try{const r=await rpc("mf_save_home",{p_pass:PASS,p_lat:la,p_lng:lo,p_name:$("hName").value});if(!r.ok)throw new Error(r.error||"Not saved");SETT.home={lat:la,lng:lo,name:$("hName").value};note("Location saved. Distances use it from the next scan.")}catch(e){note("Could not save the location: "+esc(e.message))}}
+  try{const r=await rpc("mf_save_home",{p_pass:PASS,p_lat:la,p_lng:lo,p_name:$("hName").value});if(!r.ok)throw new Error(r.error||"Not saved");SETT.home={lat:la,lng:lo,name:$("hName").value};note("Location saved. Distances use it from the next scan.")}catch(e){note("Could not save the location: "+e.message)}}
 function useLoc(){
   if(!navigator.geolocation){note("This browser cannot share your location. Type the coordinates instead.");return}
-  navigator.geolocation.getCurrentPosition(pos=>{$("hLat").value=pos.coords.latitude.toFixed(5);$("hLng").value=pos.coords.longitude.toFixed(5);saveHome()},err=>note("Could not get your location: "+esc(err.message)),{enableHighAccuracy:true,timeout:15000})}
+  navigator.geolocation.getCurrentPosition(pos=>{$("hLat").value=pos.coords.latitude.toFixed(5);$("hLng").value=pos.coords.longitude.toFixed(5);saveHome()},err=>note("Could not get your location: "+err.message),{enableHighAccuracy:true,timeout:15000})}
 async function changePass(){
   const np=$("nPass").value;if(np.length<12){note("Use at least 12 characters.");return}
   if(DEMO){note("Demo mode: nothing is saved.");return}
-  try{const r=await rpc("mf_change_pass",{p_pass:PASS,p_new:np});if(!r.ok)throw new Error(r.error||"Not changed");PASS=np;try{sessionStorage.setItem("mf-pass-s",np);if(localStorage.getItem("mf-pass"))localStorage.setItem("mf-pass",np)}catch(e){}$("nPass").value="";note("Passcode changed.")}catch(e){note("Could not change it: "+esc(e.message))}}
+  try{const r=await rpc("mf_change_pass",{p_pass:PASS,p_new:np});if(!r.ok)throw new Error(r.error||"Not changed");PASS=np;try{sessionStorage.setItem("mf-pass-s",np);if(localStorage.getItem("mf-pass"))localStorage.setItem("mf-pass",np)}catch(e){}$("nPass").value="";note("Passcode changed.")}catch(e){note("Could not change it: "+e.message)}}
 document.addEventListener("click",async e=>{
-  const t=e.target;
+  const t=e.target instanceof Element?e.target:null;if(!t)return;
   const z=t.closest("[data-z]");if(z){ZONES[z.dataset.z]=!ZONES[z.dataset.z];render();return}
   const gp=t.closest("[data-goplace]");if(gp){PLACE=gp.dataset.goplace||"__none";VIEW="buy";cat="All";render();scrollTo(0,0);return}
   const pl=t.closest("[data-place]");if(pl){PLACE=pl.dataset.place;render();return}
   const act=t.closest("[data-act]");
-  if(act&&act.dataset.act=="copyopen"){const x=ALL.find(y=>y.hash==act.dataset.h),tx=$("offerTxt").value;try{await navigator.clipboard.writeText(tx)}catch(err){}
-    if(!OF[x.hash]||OF[x.hash].status=="Not contacted")setOffer(x.hash,{status:"Messaged"});const sel=$("ofSel");if(sel)sel.value=OF[x.hash].status;
-    const u=safeUrl(x.url);if(u)window.open(u,"_blank","noopener");note("Message copied. Paste it into the chat on the listing page.");return}
-  if(act&&act.dataset.act=="share"){const x=ALL.find(y=>y.hash==act.dataset.h);navigator.share({title:x.title,text:$("offerTxt").value,url:safeUrl(x.url)||undefined}).catch(()=>{});return}
+  if(act&&act.dataset.act==="copyopen"){
+    const x=ALL.find(y=>y.hash===act.dataset.h),field=$("offerTxt");if(!x||!field)return;
+    if(!await copyText(field.value)){note("Could not copy the offer. Allow clipboard access and try again.");return}
+    if(!OF[x.hash]||OF[x.hash].status==="Not contacted")setOffer(x.hash,{status:"Messaged"});
+    const sel=$("ofSel");if(sel)sel.value=OF[x.hash].status;
+    const u=safeUrl(x.url);if(u)window.open(u,"_blank","noopener,noreferrer");
+    note("Offer copied. Paste it into the listing chat.");return}
+  if(act&&act.dataset.act==="share"){
+    const x=ALL.find(y=>y.hash===act.dataset.h);if(!x||!navigator.share)return;
+    try{await navigator.share({title:x.title,text:$("offerTxt")?.value||x.title,url:detailUrl(x.hash)})}
+    catch(err){if(err.name!=="AbortError")note("Could not share this listing: "+err.message)}
+    return}
   const g=t.closest("[data-grp]");if(g){setGroup(g.dataset.grp,g.dataset.st);return}
   if(t.id=="uGo"){unlock($("uPass").value,$("uRem").checked);return}
   if(t.id=="lockNow"){lockNow();return}
@@ -267,29 +380,35 @@ document.addEventListener("click",async e=>{
   if(t.id=="saveHome"){saveHome();return}
   if(t.id=="chPass"){changePass();return}
 });
-document.addEventListener("change",e=>{const t=e.target;if(t.dataset&&t.dataset.of)setOffer(t.dataset.of,{status:t.value})});
+document.addEventListener("change",e=>{const t=e.target;if(t.dataset&&t.dataset.of&&!setOffer(t.dataset.of,{status:t.value}))note("Deal status updated for this session, but browser storage is unavailable.")});
 document.addEventListener("input",e=>{const t=e.target;if(t.dataset&&t.dataset.ofn)setOffer(t.dataset.ofn,{note:t.value})});
 document.addEventListener("keydown",e=>{const el=e.target.closest&&e.target.closest("[data-goplace]");if(el&&(e.key=="Enter"||e.key==" ")){e.preventDefault();el.click()}if(e.key=="Enter"&&e.target.id=="uPass")$("uGo").click()});
 document.addEventListener("error",e=>{const t=e.target;if(t&&t.tagName==="IMG"&&t.hasAttribute("data-rm"))t.remove()},true);
+window.addEventListener("popstate",()=>{
+  restoreUrlState();render();
+  if(PENDING_ITEM&&ALL.some(x=>x.hash===PENDING_ITEM))openSheet(PENDING_ITEM);
+  else if(CUR)closeSheet();
+  else if(PENDING_ITEM&&LOAD_STATE==="ready"){PENDING_ITEM="";syncUrl()}
+});
 function offersHtml(){const rows=Object.entries(OF).filter(([,o])=>o.status!=="Not contacted");return `<h3>Deals in progress</h3>${rows.length?rows.sort((a,b)=>String(b[1].at).localeCompare(String(a[1].at))).map(([h,o])=>{const x=ALL.find(y=>y.hash==h);return `<div class="ag"><div><b>${esc(x?x.title:"Listing")}</b><span><span class="chip ${o.status=="Bought"?"up":o.status=="Dropped"?"bad":"warn"}">${esc(o.status)}</span> ${esc(o.note||"")}</span></div>${x?`<button class="btn" data-open="${esc(h)}">Open</button>`:""}</div>`}).join(""):'<div class="empty">Messages you copy from a listing show up here, with their status.</div>'}`}
 // ---------- scan now ----------
 async function scanNow(b){
-  const last=+(localStorage.getItem("mf-last-scan")||0);
+  const last=num(readStored("mf-last-scan","0"))||0;
   if(Date.now()-last<6e5){note("A scan was started less than 10 minutes ago. Please wait for it to finish.");return}
   const seg=location.pathname.split("/").filter(Boolean)[0];
   const repo=C.repo||(location.hostname.endsWith(".github.io")&&seg?location.hostname.replace(/\.github\.io$/,"")+"/"+seg:"");
-  if(!repo){note('Scan now needs the repo name. Add repo: "owner/name" to docs/config.js.');return}
-  let tk=null;try{tk=localStorage.getItem("mf-gh-token")}catch(x){}
-  if(!tk){tk=prompt("Paste a GitHub fine-grained token for this one repo with Actions: Read and write permission. It is stored only in this browser.");if(!tk)return;tk=tk.trim();try{localStorage.setItem("mf-gh-token",tk)}catch(x){}}
+  if(typeof repo!=="string"||!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)){note('Scan now needs a valid "owner/repository" in docs/config.js.');return}
+  let tk=readStored("mf-gh-token","");
+  if(!tk){tk=prompt("Paste a GitHub fine-grained token for this one repo with Actions: Read and write permission. It is stored only in this browser.");if(!tk)return;tk=tk.trim();if(!tk)return;writeStored("mf-gh-token",tk)}
   b.disabled=true;b.textContent="Starting…";
   try{
-    const r=await fetch(`https://api.github.com/repos/${repo}/actions/workflows/scan.yml/dispatches`,{method:"POST",headers:{Authorization:"Bearer "+tk,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"},body:JSON.stringify({ref:"main"})});
+    const r=await fetch(`https://api.github.com/repos/${repo}/actions/workflows/scan.yml/dispatches`,{method:"POST",headers:{Authorization:"Bearer "+tk,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"},body:JSON.stringify({ref:"main"}),signal:AbortSignal.timeout(20000)});
     if(r.status!==204)throw Object.assign(new Error("HTTP "+r.status),{status:r.status});
-    try{localStorage.setItem("mf-last-scan",String(Date.now()))}catch(x){}
+    writeStored("mf-last-scan",String(Date.now()));
     note("Scan started. New listings should appear in a few minutes. This page refreshes by itself.");
   }catch(err){
-    if([401,403,404].includes(err.status)){try{localStorage.removeItem("mf-gh-token")}catch(x){}note("GitHub refused the token ("+esc(err.message)+"). Create a fine-grained token for this repo with Actions: Read and write, then try again.")}
-    else note("Could not start the scan: "+esc(err.message));
+    if([401,403,404].includes(err.status)){try{localStorage.removeItem("mf-gh-token")}catch(x){}note("GitHub refused the token ("+err.message+"). Create a fine-grained token for this repo with Actions: Read and write, then try again.")}
+    else note("Could not start the scan: "+err.message);
   }finally{b.disabled=false;b.textContent="Scan now"}}
 // ---------- data ----------
 const DEMO_GROUPS=[{url:"https://www.facebook.com/groups/pampangabuyandsell",status:"active",score:.78,posts_seen:12,sell_ratio:.8,local_ratio:.7},{url:"https://www.facebook.com/groups/gadgetsph",status:"candidate"},{url:"https://www.facebook.com/groups/manilaelectronics",status:"rejected",score:.2,posts_seen:9,sell_ratio:.3,local_ratio:.1,reason:"mostly not for sale or not local"}];
@@ -302,17 +421,36 @@ const DEMO_ROWS=()=>{const t=m=>new Date(Date.now()-m*6e4).toISOString(),b={sour
 {...b,hash:"d6",category:"Audio",title:"AirPods Pro 2, sealed",name:"airpods pro 2",price:7200,sell_price:9000,sell_basis:"asking",confidence:"C",net_profit:610,margin_pct:8,travel_cost:0,score:50,demand:80,place:"",distance_km:null,geo_precision:"none",offer_price:6500,first_seen:t(1500),posted_at:t(1500)},
 {...b,hash:"w1",category:"Gaming",kind:"post",source:"facebook_groups",intent:"wanted",title:"WTB Nintendo Switch OLED, budget 14k",name:"switch oled",price:14000,score:70,demand:80,place:"Mabalacat",lat:15.22,lng:120.57,distance_km:9.4,url:"https://www.facebook.com/groups/demo/posts/1",first_seen:t(120),posted_at:t(120),matches:[{hash:"d1",title:"Nintendo Switch OLED, with dock and 2 games",price:10500,net:1200}]},
 {...b,hash:"w2",category:"Desktops & Parts",kind:"post",source:"facebook_groups",intent:"wanted",title:"Looking for RTX 3060, up to 12k",name:"rtx 3060",price:12000,score:62,demand:75,place:"Angeles",lat:15.15,lng:120.59,distance_km:10.8,url:"https://www.facebook.com/groups/demo/posts/2",first_seen:t(500),posted_at:t(500),matches:[{hash:"d2",title:"RTX 3060 12GB, used 1 year",price:9000,net:1900}]}]};
-async function loadCfg(){if(DEMO||!C.url||!C.anonKey)return;try{const c=await rpc("mf_public_config",{});if(c&&c.near_km!=null)CFG=pickCfg(c)}catch(e){}}
-async function load(){
-  if(DEMO){ALL=DEMO_ROWS();GONE=3;render();return}
-  if(!C.url||!C.anonKey){note("Setup needed: open <b>docs/config.js</b> and paste your Supabase Project URL and anon key.");render();return}
+async function loadCfg(){if(DEMO||!API()||typeof C.anonKey!=="string"||!C.anonKey)return;try{const c=await rpc("mf_public_config",{});if(c&&c.near_km!=null)CFG=pickCfg(c)}catch(e){console.warn("Could not load public dashboard settings:",e.message)}}
+async function load(showToast=false){
+  if(LOAD_BUSY){if(showToast)note("A listings refresh is already in progress.");return}
+  LOAD_BUSY=true;LOAD_ERROR="";if(!ALL.length){LOAD_STATE="loading";render()}
+  if(DEMO){ALL=DEMO_ROWS();GONE=3;LOAD_STATE="ready";LOAD_BUSY=false;render();if(PENDING_ITEM&&ALL.some(x=>x.hash===PENDING_ITEM))openSheet(PENDING_ITEM);if(showToast)note("Demo listings refreshed.");return}
+  if(!API()||typeof C.anonKey!=="string"||!C.anonKey.trim()){
+    LOAD_STATE="error";LOAD_ERROR="Add a valid HTTPS Supabase project URL and its public anon key in docs/config.js.";LOAD_BUSY=false;render();return
+  }
   try{
     const since=new Date(Date.now()-48*36e5).toISOString();
-    const r=await fetch(API()+"/rest/v1/listings?select=*&last_seen=gte."+encodeURIComponent(since)+"&order=score.desc&limit=600",{headers:H()});
+    const fields="hash,source,url,title,name,category,price,demand,score,distance_km,location_text,image_url,comments,posted_at,first_seen,last_seen,removed_at,intent,kind,brand,specs,condition,issues,issue_level,summary,images,sell_price,sell_basis,confidence,net_profit,margin_pct,travel_cost,offer_price,price_drop_pct,matches,negotiable,area,place,region,geo_precision,lat,lng,model,color,year,quantity,warranty,has_receipt,reason,delivery,extra,defects,inclusions,case_note,photo_notes,mismatch,has_details,vision_done,price_note,listed_price,sell_days";
+    const r=await fetch(API()+"/rest/v1/listings?select="+fields+"&last_seen=gte."+encodeURIComponent(since)+"&order=score.desc&limit=600",{headers:H(),signal:AbortSignal.timeout(20000)});
     if(!r.ok)throw new Error("HTTP "+r.status);
-    const rows=(await r.json()).map(x=>({...x,price:num(x.price),sell_price:num(x.sell_price),net_profit:num(x.net_profit),margin_pct:num(x.margin_pct),distance_km:num(x.distance_km),sell_days:num(x.sell_days),travel_cost:num(x.travel_cost),offer_price:num(x.offer_price),lat:num(x.lat),lng:num(x.lng),price_drop_pct:num(x.price_drop_pct)||0,intent:x.intent||"sell",specs:x.specs||[],issues:x.issues||[],images:x.images||[],matches:x.matches||[],defects:x.defects||[],inclusions:x.inclusions||[],extra:x.extra||{}}));
+    const raw=await r.json();if(!Array.isArray(raw))throw new Error("Unexpected listings response");
+    const strings=v=>Array.isArray(v)?v.filter(x=>typeof x==="string"):[],rows=raw.filter(x=>isRecord(x)&&typeof x.hash==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(x.hash)&&typeof x.title==="string").map(x=>({...x,
+      price:num(x.price),sell_price:num(x.sell_price),net_profit:num(x.net_profit),margin_pct:num(x.margin_pct),demand:num(x.demand),score:num(x.score),
+      distance_km:num(x.distance_km),sell_days:num(x.sell_days),travel_cost:num(x.travel_cost),offer_price:num(x.offer_price),lat:num(x.lat),lng:num(x.lng),
+      price_drop_pct:num(x.price_drop_pct)||0,intent:x.intent==="wanted"?"wanted":"sell",
+      specs:strings(x.specs),issues:strings(x.issues),images:strings(x.images),matches:Array.isArray(x.matches)?x.matches.filter(isRecord):[],
+      defects:strings(x.defects),inclusions:strings(x.inclusions),extra:isRecord(x.extra)?x.extra:{}}));
     GONE=rows.filter(x=>x.removed_at).length;ALL=rows.filter(x=>!x.removed_at);
-    if(!CUR&&!document.querySelector("#main input:focus, #main textarea:focus"))note("");render();
-  }catch(e){note("Could not load data ("+esc(e.message)+"). Check the URL and anon key, and that schema.sql and the migrations were run.")}}
-render();loadCfg().then(load);setInterval(()=>{if(!CUR&&VIEW!="settings"&&VIEW!="profit")load()},60000);
+    LOAD_STATE="ready";LOAD_ERROR="";
+    if(!CUR&&!document.querySelector("#main input:focus, #main textarea:focus"))note("");
+    render();if(showToast)note("Listings refreshed.");if(PENDING_ITEM){if(ALL.some(x=>x.hash===PENDING_ITEM))openSheet(PENDING_ITEM);else{PENDING_ITEM="";syncUrl();note("That shared listing is no longer available in the recent listings.")}}
+  }catch(e){
+    LOAD_ERROR="Could not load listings. Check the connection, public key, and that the Supabase schema and migrations are applied.";
+    LOAD_STATE=ALL.length?"ready":"error";render();note("Could not refresh listings: "+e.message,7000)
+  }finally{LOAD_BUSY=false}
+}
+restoreUrlState();render();
+loadCfg().then(load).catch(e=>{LOAD_ERROR="Dashboard initialization failed.";LOAD_STATE=ALL.length?"ready":"error";LOAD_BUSY=false;render();note("Dashboard initialization failed: "+e.message,7000)});
+setInterval(()=>{if(!document.hidden&&!CUR&&VIEW!=="settings"&&VIEW!=="profit"&&!document.querySelector("#main input:focus, #main textarea:focus, #main select:focus, #main button:focus"))load()},60000);
 if("serviceWorker"in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});

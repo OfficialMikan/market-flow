@@ -2,6 +2,7 @@
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Find local marketplace listings, compare prices, and track saved deals.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com; img-src 'self' https: data:; connect-src 'self' https://*.supabase.co https://api.github.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Market Flow</title>
 <link rel="manifest" href="manifest.webmanifest"><meta name="theme-color" content="#0f1b2d"><link rel="apple-touch-icon" href="icon-192.png">
@@ -10,6 +11,20 @@
 <style>
 :root{--bg:#edf0f5;--s:#fff;--ink:#0f1b2d;--mu:#566782;--ln:#d6dde8;--ac:#2540d9;--acs:#e4e9ff;--gn:#07704c;--bd:#76849b;--gns:#dcf4ea;--ls:#c4351f;--lss:#fde7e3;--tg:#ffd43b;--tgi:#2a2100;--ws:#fff3d6;--wi:#8a5a00;--sh:rgba(15,27,45,.45);color-scheme:light}
 @media (prefers-color-scheme:dark){:root{--bg:#0b1120;--s:#131b2e;--ink:#e8edf7;--mu:#93a1ba;--ln:#243049;--ac:#8fa4ff;--acs:#1c2850;--gn:#4ade9a;--bd:#667593;--gns:#12342a;--ls:#ff8a75;--lss:#3b1b16;--ws:#3a2c0a;--wi:#ffd98a;--sh:rgba(0,0,0,.6);color-scheme:dark}}
+:root{
+  --surface-page:var(--bg);--surface-card:var(--s);--surface-raised:#fff;
+  --text-primary:var(--ink);--text-muted:var(--mu);--border-subtle:var(--ln);
+  --accent:var(--ac);--accent-soft:var(--acs);
+  --status-success:var(--gn);--status-success-soft:var(--gns);
+  --status-warning:var(--wi);--status-warning-soft:var(--ws);
+  --status-danger:var(--ls);--status-danger-soft:var(--lss);
+  --font-xs:12px;--font-sm:13px;--font-base:15px;--font-lg:18px;--font-xl:24px;
+  --space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-6:24px;
+  --radius-card:16px;--radius-control:10px;
+  --shadow-card:0 8px 24px rgba(15,27,45,.07);
+  --ease-ui:160ms cubic-bezier(.2,.7,.2,1);
+}
+@media(prefers-color-scheme:dark){:root{--surface-raised:#182238;--shadow-card:0 12px 30px rgba(0,0,0,.24)}}
 *{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "IBM Plex Sans",system-ui,sans-serif;padding-top:env(safe-area-inset-top,0px)}
 h1,h2,h3,.pr,.num{font-family:Archivo,"IBM Plex Sans",system-ui,sans-serif}
@@ -70,14 +85,57 @@ details summary{cursor:pointer;color:var(--ac);font-size:13.5px}
 .inl{display:flex;gap:8px;align-items:center;color:var(--ink);margin-top:10px}.inl input{width:auto}
 .place{cursor:pointer}.place:hover{background:var(--acs)}.sett h3{margin-top:22px}.tr{display:grid;gap:8px;margin-top:10px}.tr select,.tr input{width:100%}
 .fl.place{grid-template-columns:120px 1fr auto}.bi{display:block}.bi details{margin-top:2px}
+.app{width:min(100%,1280px);padding-inline:clamp(14px,3vw,32px);padding-bottom:calc(100px + env(safe-area-inset-bottom,0px))}
+.top{padding:14px 0 12px;border-bottom:1px solid var(--border-subtle);backdrop-filter:blur(14px)}
+h1{font-size:clamp(22px,3vw,var(--font-xl))}
+.row{flex-wrap:wrap;overflow:visible}
+.tiles{grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:var(--space-2)}
+.tile,.panel,.card{box-shadow:var(--shadow-card)}
+.tile{border-radius:var(--radius-card);padding:14px}
+.list{grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:var(--space-3)}
+.card{border-radius:var(--radius-card);padding:14px;transition:transform var(--ease-ui),border-color var(--ease-ui),box-shadow var(--ease-ui)}
+.card:hover{transform:translateY(-2px);border-color:var(--accent);box-shadow:0 12px 28px rgba(15,27,45,.12)}
+.card:focus-within{border-color:var(--accent)}
+.btn{transition:background-color var(--ease-ui),border-color var(--ease-ui),color var(--ease-ui),transform var(--ease-ui)}
+.btn:hover{border-color:var(--accent);transform:translateY(-1px)}
+.tools{flex-wrap:wrap}
+.tools input{flex:1 1 220px}
+.tools select{flex:0 1 220px}
+.empty{border:1px dashed var(--border-subtle);border-radius:var(--radius-card);background:var(--surface-card);padding:clamp(24px,5vw,44px) 16px}
+.nav{padding-inline:max(8px,env(safe-area-inset-left,0px)) max(8px,env(safe-area-inset-right,0px))}
+.sheet{max-height:min(90dvh,900px);overscroll-behavior:contain}
+.veil{backdrop-filter:blur(3px)}
+.toast-region{position:fixed;left:50%;bottom:calc(82px + env(safe-area-inset-bottom,0px));z-index:12;transform:translateX(-50%);width:min(600px,calc(100% - 28px));pointer-events:none}
+.toast-region .note{margin:0;box-shadow:var(--shadow-card);border:1px solid var(--border-subtle);pointer-events:auto}
+.result-count{color:var(--text-muted);font-size:var(--font-sm);margin:8px 2px}
+.btn .badge{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border-radius:99px;background:var(--accent);color:#fff;font-size:11px;margin-left:4px}
+.skeleton{min-height:110px;border-radius:var(--radius-card);background:linear-gradient(100deg,var(--surface-card) 30%,var(--surface-raised) 50%,var(--surface-card) 70%);background-size:200% 100%;animation:shimmer 1.3s linear infinite}
+@keyframes shimmer{to{background-position:-200% 0}}
+@media(min-width:1120px){.list{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:520px){
+  .app{padding-inline:12px}
+  .top{align-items:flex-start}
+  .top .btn{flex:none;padding:7px 11px}
+  .card{grid-template-columns:68px minmax(0,1fr);gap:10px;padding:11px}
+  .pic{height:68px}
+  .strip{gap:7px}
+  .pr{font-size:17px}
+  .net{padding:5px 9px 5px 14px;font-size:14px}
+  .fl,.fl.place{grid-template-columns:minmax(0,1fr);gap:4px}
+  .nav button{font-size:11px}
+  .sheet{padding-inline:14px}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}
 </style></head>
 <body><div class="app">
-<header class="top"><div><h1>Market Flow</h1><div class="sub" id="upd">Loading…</div></div><button class="btn pri" id="scanBtn">Scan now</button></header>
-<div id="msg" role="status" aria-live="polite"></div>
-<main id="main"></main>
+<header class="top"><div><h1>Market Flow</h1><div class="sub" id="upd">Loading listings…</div></div><button class="btn pri" id="scanBtn" type="button">Scan now</button></header>
+<div id="msg" class="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
+<main id="main" aria-busy="true"></main>
 </div>
 <nav class="nav" id="nav" aria-label="Sections"></nav>
-<div class="veil" id="veil" hidden></div><aside class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Listing preview" hidden></aside>
+<div class="veil" id="veil" hidden></div><aside class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Listing preview" tabindex="-1" hidden></aside>
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous" defer></script>
 <script src="app.js" defer></script>
